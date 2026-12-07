@@ -1,9 +1,14 @@
-# Agent workflow
+# tetrafoundry: the agent workflow
 
 A development workflow for coding agents that is nothing but instructions:
 one `AGENTS.md` and five skills. No scripts, nothing to install. It assumes
 one maintainer who starts every task, and agents that work through the
 maintainer's own GitHub login.
+
+What a project receives is the **kit**, the `kit/` folder of this repository.
+The kit is versioned: each release is a git tag `v<major>.<minor>.<patch>`, and
+each project records the version it follows in a comment at the top of its
+`AGENTS.md`. What changed between versions is in [CHANGELOG.md](CHANGELOG.md).
 
 - [Start a new project](#start-a-new-project)
 - [Add it to an existing project](#add-it-to-an-existing-project)
@@ -14,7 +19,7 @@ maintainer's own GitHub login.
 - [What is in the repository](#what-is-in-the-repository)
 - [What it does not do](#what-it-does-not-do)
 - [Keeping projects up to date](#keeping-projects-up-to-date)
-- [Publishing this as a template repository](#publishing-this-as-a-template-repository)
+- [Versions and releases](#versions-and-releases)
 
 ## What it gives you
 
@@ -32,21 +37,23 @@ maintainer's own GitHub login.
 You need `git` and the GitHub command line `gh`, version 2.94 or newer,
 logged in. Replace `<owner>` and `<project>` throughout.
 
-**1. Create the repository from the template**
+**1. Create the repository and copy in the kit**
 
-    gh repo create <owner>/<project> --template <owner>/agent-workflow-template --private --clone
+    gh repo create <owner>/<project> --private --clone
     cd <project>
+    git clone --quiet --depth 1 --branch v0.1.0 https://github.com/tetracl/tetrafoundry.git ../tetrafoundry-kit
+    cp -R ../tetrafoundry-kit/kit/. .
+    rm -rf ../tetrafoundry-kit
 
-Or use the "Use this template" button on the template's page on GitHub,
-then clone the new repository. Use `--public` for a public project.
-
-The new repository has everything the template has, including the links
-that let Claude Code find the skills (see [Claude Code](#claude-code)).
+Use `--public` for a public project, and the newest release tag instead of
+`v0.1.0`. `cp -R` keeps the links that let Claude Code find the skills (see
+[Claude Code](#claude-code)); `ls -l .claude/skills` shows them.
 
 **2. Make it this project's**
 
 - `README.md`: replace it with the project's own.
-- `AGENTS.md`: fill in the four placeholders.
+- `AGENTS.md`: fill in the four placeholders. Keep the comment line with the
+  kit version under the title.
 
 | Placeholder in `AGENTS.md` | What to write |
 | --- | --- |
@@ -105,7 +112,7 @@ available?" It should name all five.
 
 **Checklist for a new project**
 
-- [ ] Repository created from the template and cloned
+- [ ] Repository created, kit of a release tag copied in
 - [ ] `README.md` replaced
 - [ ] `AGENTS.md`: opening paragraph, project rules, checks, protected paths
 - [ ] `docs/design.md` and `docs/roadmap.md` written and read
@@ -116,15 +123,16 @@ available?" It should name all five.
 
 ## Add it to an existing project
 
-A template only works for new repositories. For an existing one:
+For an existing repository:
 
 1. If the project already has agent instructions or skill folders, such as
    an older `CLAUDE.md`, `.claude/skills` or `.claude/agents`, remove them
    first, and keep their project-specific rules to put into `AGENTS.md`.
    Otherwise the agent finds two sets of instructions.
-2. Copy `AGENTS.md`, `CLAUDE.md`, `.agents/` and `docs/adr/README.md` from
-   this repository into the project's root. Leave out `README.md`, and keep
-   `WORKFLOW.md` if you want it for reference.
+2. Copy `AGENTS.md`, `CLAUDE.md`, `.agents/`, `.claude/` and
+   `docs/adr/README.md` from `kit/` of a release tag into the project's
+   root, as in step 1 of "Start a new project". Leave out the kit's
+   `README.md` and `.gitignore` if the project has its own.
 3. Create the links for Claude Code, as described under
    [Claude Code](#claude-code).
 4. Fill in `AGENTS.md` as in step 2 of "Start a new project".
@@ -146,7 +154,7 @@ There is still only one copy of every skill: editing through either path
 changes the same file, and other agents are not affected.
 
 **Create the links** (once, in the root of the repository; they are already
-there in a repository created from the template):
+there when the kit was copied with `cp -R`):
 
     mkdir -p .claude/skills
     for s in draft-design plan-milestone implement-task review decision; do
@@ -225,9 +233,23 @@ which of these you mean:
 
 ## What is in the repository
 
+This repository:
+
 | File | Purpose |
 | --- | --- |
-| `AGENTS.md` | The rules, the list of skills, your check commands and protected paths |
+| `kit/` | What a project receives (below) |
+| `WORKFLOW.md` | This file |
+| `CHANGELOG.md` | What changed in each kit version |
+| `proposals/` | Proposed extensions and larger changes, discussed before they are built |
+| `LICENSE` | MIT, for the repository |
+| `LICENSE-KIT` | MIT No Attribution, for `kit/`: projects copy the kit without a licence notice, and the kit brings no licence file into a project |
+| `CITATION.cff` | How to cite tetrafoundry |
+
+The kit, as a project receives it:
+
+| File | Purpose |
+| --- | --- |
+| `AGENTS.md` | The rules, the list of skills, your check commands and protected paths. Its first comment line records the kit version |
 | `CLAUDE.md` | One line that makes Claude Code read `AGENTS.md` |
 | `.claude/skills/` | One link per skill, so that Claude Code finds them (see [Claude Code](#claude-code)) |
 | `.agents/skills/draft-design/` | Drafting the design and roadmap, with the structure rules and an example |
@@ -236,7 +258,7 @@ which of these you mean:
 | `.agents/skills/review/` | Task review and milestone gate, with the four reviewer briefs |
 | `.agents/skills/decision/` | Short decisions and ADRs, with the ADR template |
 | `docs/adr/README.md` | The index of decisions |
-| `WORKFLOW.md` | This file |
+| `README.md` | A placeholder for the project's own README |
 
 Agents that read `AGENTS.md` need nothing more: it lists the skills and
 where they are. Agents that look for skills in `.agents/skills` also find
@@ -256,36 +278,46 @@ them there by name, and Claude Code finds them through the links.
 
 ## Keeping projects up to date
 
-A repository created from the template does not follow it. When you improve
-a rule or a skill, change it in the template repository first, then copy
-`.agents/` into each project through a pull request. The links in
-`.claude/skills` need no update unless a skill was added or removed. Changes to `AGENTS.md`
-are merged by hand, because each project's copy has its own rules, checks
-and protected paths.
+A project does not follow the kit by itself. To bring a project to a newer
+version:
+
+1. Read the versions between the project's (the comment under the title of
+   its `AGENTS.md`) and the newest in [CHANGELOG.md](CHANGELOG.md).
+2. On a branch, copy the new release's `kit/.agents/` into the project.
+   The links in `.claude/skills` need no update unless a skill was added or
+   removed.
+3. Merge the changes to `kit/AGENTS.md` by hand, because each project's copy
+   has its own rules, checks and protected paths. Update the version
+   comment.
+4. Open a pull request.
 
 A rule you find yourself explaining to an agent more than once belongs in
-`AGENTS.md`: in the project's copy if it is about the project, in the
-template's if it is about the workflow.
+`AGENTS.md`: in the project's copy if it is about the project, in
+`kit/AGENTS.md` here if it is about the workflow.
 
-## Publishing this as a template repository
+## Versions and releases
 
-Done once, from the unpacked folder:
+Kit versions follow semantic versioning, read for instructions:
 
-    cd agent-workflow-template
-    mkdir -p .claude/skills
-    for s in draft-design plan-milestone implement-task review decision; do
-      ln -s ../../.agents/skills/$s .claude/skills/$s
-    done
-    git init -b main
-    git add -A
-    git commit -m "Agent workflow template"
-    gh repo create <owner>/agent-workflow-template --public --source . --push
-    gh repo edit <owner>/agent-workflow-template --template
+| Part | Raised when | A project must |
+| --- | --- | --- |
+| major | A rule, a GitHub convention (labels, titles, branches) or a file location changes, so that projects and agents on the old version would disagree | Merge `AGENTS.md` by hand and check open tasks |
+| minor | A skill, a section or an optional convention is added; nothing existing changes meaning | Copy `.agents/` and merge the new `AGENTS.md` sections |
+| patch | Wording, examples and fixes that change no behaviour | Copy `.agents/` when convenient |
 
-The loop creates the links for Claude Code, so that every project created
-from the template has them. The last command marks the repository as a
-template, which makes `gh repo create --template` and the "Use this
-template" button work.
+Before 1.0.0, a minor version may also change rules: the workflow has not yet
+been through a full milestone on a real project.
+
+To release, on the main branch: move the entries under "Unreleased" in
+`CHANGELOG.md` to a new version heading, set the same version in the comment
+in `kit/AGENTS.md` and in `CITATION.cff`, commit, then
+
+    git tag -a v<version> -m "tetrafoundry kit v<version>"
+    git push origin v<version>
+
+Larger changes and extensions start as a proposal in `proposals/`, numbered
+`NNNN-<short-name>.md`, and are merged as a pull request whether accepted or
+not, so that the reasoning is kept.
 
 ## Where it comes from
 
