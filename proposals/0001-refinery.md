@@ -520,6 +520,44 @@ ships `references/` with worked examples.
 
 ## 10. Storage, scheduling and placement
 
+### 10.1 Where records live
+
+Refinery has **no work ledger of its own.** The record of the work is what the
+kit already writes, in places that are versioned and shared:
+
+| Record | Saved in | Written by |
+| --- | --- | --- |
+| Per-task summary (K1: achieved, approach, tried and dropped, known issues) | The task's pull request description, on GitHub | The coding agent, checked by the fidelity reviewer |
+| Notes when a session stops before a task is finished | Comments on the task's issue, on GitHub | The coding agent |
+| Review findings | Review comments on the pull request, on GitHub | The orchestrating agent, after checking each finding |
+| Plans, decisions, deviations | `docs/plans/M<n>.md`, in the repository | Through pull requests |
+| Gate records | `docs/reviews/M<n>.md`, in the repository | Through pull requests |
+| ADRs | `docs/adr/`, in the repository | Through pull requests |
+| Lessons | `AGENTS.md`, in the repository | Through small pull requests you merge |
+| Run records (K2) | `run.json` beside each run's outputs | The run script |
+
+This settles where records are saved, whether they are committed, and how
+they sync. GitHub and the repository are the shared store. Every machine,
+Skynet included, reads them through `gh` and `git`, so nothing needs a synced
+folder. Refinery writes nothing into this layer, except Lessons pull requests
+where a project allows it (§11).
+
+Everything Refinery produces itself is either for you to read (the vault) or
+a rebuildable cache (plugin data, below).
+
+**Two gaps remain:**
+
+1. **Work outside the task flow.** Exploratory analysis, quick experiments and
+   one-off investigations that never become a task leave no summary anywhere.
+   Run analyses get a living vault note (W3), but a plain exploratory session
+   does not. Open question 10 asks how to handle this.
+2. **Run data on several machines.** `run.json` files sit where the runs
+   happened: the Mac, Skynet or an HPC cluster. Refinery can only ingest runs
+   on a machine it runs on or can reach. Open question 3 asks how to handle
+   this.
+
+### 10.2 Storage of Refinery's own data
+
 | Location | Contents | Notes |
 | --- | --- | --- |
 | Vault, `Refinery/` | Registry, Explain Style, digests, per-project Profile, Findings, Analyses, Code Atlas note, Proposals | Synced. Where you read and annotate |
@@ -539,6 +577,8 @@ Generated text sits between markers, so your text around it survives:
 …
 <!-- refinery:end what-matters -->
 ```
+
+### 10.3 Scheduling and placement
 
 | Job | Where | When | Model? |
 | --- | --- | --- | --- |
@@ -644,7 +684,11 @@ versions it reads (for example `kit >= 0.2`, the release that adds K1).
    whether organisation repositories are included.
 2. **ELI5 audience** per project: you, students or collaborators.
 3. **Runs:** where they live (local, Skynet or HPC) and whether existing layouts
-   (Hydra, MLflow, plain CSV) need adapters before K2 is adopted.
+   (Hydra, MLflow, plain CSV) need adapters before K2 is adopted. If runs are
+   spread over several machines (§10.1, gap 2), there are three options:
+   - (a) run ingest on each machine and share only the fact sheets;
+   - (b) sync run directories to Skynet;
+   - (c) have Refinery reach the other machines over SSH.
 4. **Site hosting:** private over Tailscale only, or GitHub Pages for open
    projects.
 5. **Delivery beyond Obsidian:** whether the "needs you" list should also go
@@ -656,6 +700,17 @@ versions it reads (for example `kit >= 0.2`, the release that adds K1).
    required for trivial tasks.
 9. **Command name:** `refinery` is a generic word. Keep it inside the package
    `tetrafoundry-refinery`, or choose a prefixed command such as `tf-refinery`.
+10. **Work outside the task flow** (§10.1, gap 1): where the summary of
+    exploratory work goes. Options:
+    - (a) a short summary note in the vault, `Refinery/<project>/Notes/`,
+      written by the agent at the end of the session;
+    - (b) a lightweight "exploration" issue in the project, closed with a
+      summary comment in the K1 shape;
+    - (c) the step-by-step log from Appendix A, for repositories without the
+      kit.
+
+    Option (b) keeps everything on GitHub and needs no new mechanism, but it
+    makes every exploration visible in the issue list.
 
 ---
 
