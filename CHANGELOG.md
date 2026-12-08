@@ -14,6 +14,12 @@ the rules in [WORKFLOW.md](WORKFLOW.md#versions-and-releases).
   (including trivial tasks), and `review/references/fidelity.md` checks
   them against the code and checks that ran. To adopt this change, projects
   copy `.agents/` from the release.
+- Exploration issues (K3): `kit/AGENTS.md` adds the `"Explore ..."`,
+  `"Look into ..."` skills-table row, the `Exploration` section (three
+  rules for exploratory work outside a milestone, closed with a K1 summary
+  comment), and the `exploration` label under "Conventions on GitHub". To
+  adopt this change, projects merge these additions into their `AGENTS.md`
+  by hand.
 
 ### Repository
 
