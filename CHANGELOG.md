@@ -6,6 +6,12 @@ the rules in [WORKFLOW.md](WORKFLOW.md#versions-and-releases).
 
 ## Unreleased
 
+### Repository
+
+- tetrafoundry now follows its own workflow: a pinned copy of kit 0.1.0 at
+  the repository root, with rules that keep `kit/` from being read as
+  instructions. No change for projects.
+
 ## 0.1.0
 
 First versioned release, as tetrafoundry (previously
