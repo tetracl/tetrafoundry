@@ -9,8 +9,6 @@ import subprocess
 import tarfile
 from pathlib import Path
 
-import pytest
-
 from tests._repo_checks import REPO_ROOT, check_pinned_copy, parse_kit_version_comment
 
 _GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
@@ -53,7 +51,6 @@ def _make_pinned_fixture(dest: Path) -> Path:
     return dest
 
 
-@pytest.mark.skip(reason="pending M1.T1")
 def test_m1_pinned_copy_matches_tag(tmp_path: Path) -> None:
     """A3: root .agents/ matches kit/.agents/ at pinned tag, and fails on any drift."""
     assert check_pinned_copy(REPO_ROOT) == []
@@ -79,3 +76,46 @@ def test_m1_pinned_copy_matches_tag(tmp_path: Path) -> None:
     shutil.copytree(base, deleted, symlinks=True)
     (deleted / ".agents" / "skills" / "review" / "SKILL.md").unlink()
     assert check_pinned_copy(deleted), "expected failure when a file under .agents/ is deleted"
+
+
+def test_pinned_copy_claude_skills_symlinks_and_missing_tag(tmp_path: Path) -> None:
+    """Pinned copy also checks .claude/skills symlinks, git-ignored files, and missing tags."""
+    base = _make_pinned_fixture(tmp_path / "base")
+    assert check_pinned_copy(base) == []
+
+    ignored = tmp_path / "ignored"
+    shutil.copytree(base, ignored, symlinks=True)
+    (ignored / ".gitignore").write_text(".DS_Store\n", encoding="utf-8")
+    (ignored / ".agents" / "skills" / "review" / ".DS_Store").write_bytes(b"ignored\n")
+    assert check_pinned_copy(ignored) == []
+
+    wrong_target = tmp_path / "wrong_target"
+    shutil.copytree(base, wrong_target, symlinks=True)
+    link = wrong_target / ".claude" / "skills" / "review"
+    link.unlink()
+    link.symlink_to("../../.agents/skills/decision")
+    assert check_pinned_copy(wrong_target), "expected failure on wrong symlink target"
+
+    missing_link = tmp_path / "missing_link"
+    shutil.copytree(base, missing_link, symlinks=True)
+    (missing_link / ".claude" / "skills" / "review").unlink()
+    assert check_pinned_copy(missing_link), "expected failure on missing symlink"
+
+    extra_link = tmp_path / "extra_link"
+    shutil.copytree(base, extra_link, symlinks=True)
+    (extra_link / ".claude" / "skills" / "extra").symlink_to("../../.agents/skills/review")
+    assert check_pinned_copy(extra_link), "expected failure on extra symlink"
+
+    not_a_symlink = tmp_path / "not_a_symlink"
+    shutil.copytree(base, not_a_symlink, symlinks=True)
+    (not_a_symlink / ".claude" / "skills" / "review").unlink()
+    (not_a_symlink / ".claude" / "skills" / "review").write_text("not a link\n", encoding="utf-8")
+    assert check_pinned_copy(not_a_symlink), "expected failure when symlink replaced by file"
+
+    missing_tag = tmp_path / "missing_tag"
+    shutil.copytree(base, missing_tag, symlinks=True)
+    (missing_tag / "AGENTS.md").write_text(
+        "<!-- tetrafoundry kit v9.9.9 (https://example.invalid). -->\n",
+        encoding="utf-8",
+    )
+    assert check_pinned_copy(missing_tag), "expected failure when pinned tag does not exist"
