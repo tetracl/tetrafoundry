@@ -26,6 +26,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _read_source(source: str) -> str:
     if source == "-":
+        if sys.stdin is None:
+            raise OSError("standard input is closed")
         if hasattr(sys.stdin, "buffer"):
             return sys.stdin.buffer.read().decode("utf-8-sig")
         return sys.stdin.read().removeprefix("\ufeff")

@@ -213,18 +213,26 @@ def test_inline_triple_backticks_do_not_open_fence() -> None:
 
 def test_list_and_blockquote_fenced_code_blocks() -> None:
     list_text = _summary(
-        achieved="- Script:\n- ```python\n  # comment\n  x = 1\n  ```",
+        achieved="- Script:\n- ```python\n  # comment\n  x = 1\n  ```\n  ### subheading",
         approach="10. ```python\n    y = 2\n    ```\n\n- ```python\n  unclosed in list",
         tried="> ```python\n> ## Not a heading\n> ```\n\n> ```python\n> unclosed in blockquote",
         issues="None.",
     )
     result = parse_summary(list_text)
     assert "# comment" in (result["sections"]["achieved"] or "")
+    assert "### subheading" not in (result["sections"]["achieved"] or "")
     assert "y = 2" in (result["sections"]["approach"] or "")
     assert "unclosed in list" in (result["sections"]["approach"] or "")
     assert "## Not a heading" in (result["sections"]["tried"] or "")
     assert "unclosed in blockquote" in (result["sections"]["tried"] or "")
     assert result["sections"]["issues"] == "None."
+    assert result["problems"] == []
+
+
+def test_html_comments_do_not_match_headings() -> None:
+    text = "<!--\n## What was achieved\n-->\n" + _summary(achieved="Real body.")
+    result = parse_summary(text)
+    assert result["sections"]["achieved"] == "Real body."
     assert result["problems"] == []
 
 
@@ -299,6 +307,13 @@ def test_cli_errors_exit_2(tmp_path: Path) -> None:
     assert stdin_utf8.returncode == 2
     assert stdin_utf8.stdout == b""
     assert stdin_utf8.stderr.strip() != b""
+
+
+def test_cli_closed_stdin_exits_2(monkeypatch: pytest.MonkeyPatch) -> None:
+    from refinery.cli import main
+
+    monkeypatch.setattr(sys, "stdin", None)
+    assert main(["parse-summary", "-"]) == 2
 
 
 def test_cli_non_ascii_c_locale_and_utf8_bom(tmp_path: Path) -> None:

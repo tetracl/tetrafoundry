@@ -120,7 +120,13 @@ def _clean_section_body(lines: list[tuple[str, bool]]) -> str:
 
 
 def parse_summary(text: str) -> dict[str, Any]:
-    """Parse a markdown summary into a refinery.summary/1 dictionary."""
+    """Parse a markdown summary into a refinery.summary/1 dictionary.
+
+    Recognises exact literal ``## <title>`` headings outside fenced code blocks
+    and HTML comments. Container-fence tracking inspects blockquote and
+    list-marker prefixes on the fence-opening line itself rather than full
+    multi-line CommonMark list continuation parsing.
+    """
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
     captured: dict[str, list[tuple[str, bool]]] = {}
@@ -130,6 +136,7 @@ def parse_summary(text: str) -> dict[str, Any]:
     fence_len = 0
     fence_bq_depth = 0
     fence_min_indent = 0
+    in_html_comment = False
 
     for line in lines:
         if fence_char is not None:
@@ -147,6 +154,21 @@ def parse_summary(text: str) -> dict[str, Any]:
                 if current_key is not None:
                     captured[current_key].append((line, True))
                 continue
+
+        if in_html_comment:
+            if current_key is not None:
+                captured[current_key].append((line, False))
+            if "-->" in line:
+                in_html_comment = False
+            continue
+
+        stripped_left = line.lstrip(" \t")
+        if stripped_left.startswith("<!--"):
+            if "-->" not in stripped_left[4:]:
+                in_html_comment = True
+            if current_key is not None:
+                captured[current_key].append((line, False))
+            continue
 
         opened = _match_opening_fence(line)
         if opened is not None:
