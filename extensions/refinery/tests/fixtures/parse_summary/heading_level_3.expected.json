@@ -1,0 +1,15 @@
+{
+  "schema": "refinery.summary/1",
+  "sections": {
+    "achieved": "Added deterministic fixture checks for the example project.",
+    "approach": null,
+    "tried": "None.",
+    "issues": "None."
+  },
+  "problems": [
+    {
+      "section": "approach",
+      "kind": "missing"
+    }
+  ]
+}
