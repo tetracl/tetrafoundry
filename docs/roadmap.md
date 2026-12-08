@@ -26,7 +26,7 @@ Depends on: M1
 Design: 3, 8, 9, 10, 11, 12
 Acceptance:
 - `tf-refinery projects --machine laptop` on the fixture registry and deployment prints the expected `refinery.projects/1`, with paths resolved for `laptop`.
-- `tf-refinery projects` exits 2 for each fixture with a duplicate name, an unknown key or a malformed `repo`, when no machine name is given, and when the machine name is not in the deployment.
+- `tf-refinery projects` exits 2 for each fixture with a duplicate name, an unknown key, a malformed `repo` or a missing `role`, when no machine name is given, and when the machine name is not in the deployment.
 - `tf-refinery collect github` on the recorded `gh` fixtures for a kit project prints records equal to the expected `refinery.records/1`.
 - A second `collect github` with unchanged fixtures makes at most one list request per object type, counted by the fake `gh`.
 - Review comments in the fixture set that do not parse are skipped and counted in `unparsed_review_lines`, with the expected count.
@@ -40,7 +40,7 @@ Acceptance:
 Out of scope: model steps, skills and the plugin (M3); code maps (M4); runs (M5).
 Runs: none
 
-## M3: Daily digest
+## M3: Digest
 
 Depends on: M2
 Design: 12, 13, 18, 19
@@ -50,6 +50,7 @@ Acceptance:
 - Running `/refinery-schedule` twice on the fixture deployment leaves the host's scheduled jobs equal to `tf-refinery jobs` after the first run and unchanged by the second, and it never changes a job whose name lacks the prefix `refinery-`.
 - No file under `extensions/refinery/` outside `examples/` and `tests/` contains a machine name, a time zone or a cron expression, as checked by a test over the source tree.
 - `tf-refinery digest data` on the fixture set lists in `needs_you` exactly the expected items: ready pull requests, open `decision` issues, open `ADR-` pull requests, milestones with a due gate, and tasks blocked only by decisions.
+- Items from a fixture project with `role: follower` appear under "Waiting for the maintainer" and never in `needs_you`.
 - `--since` defaults to the time of the newest digest note in the fixture vault, and to 24 hours before the fixture clock when there is none.
 - On the quiet fixture (no change, empty `needs_you`), the digest job writes no note.
 - A pull request without a K1 summary appears with the text "No summary (pull request predates kit 0.2.0)".

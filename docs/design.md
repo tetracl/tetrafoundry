@@ -44,10 +44,15 @@ not in this repository.
   markers (section 11).
 - **Registry:** the list of projects Refinery covers (section 8).
 - **Vault:** the Obsidian vault at the path in the environment variable
-  `OBSIDIAN_VAULT_PATH`.
+  `REFINERY_VAULT`. Refinery uses only its `Refinery/` folder, so the vault
+  can hold other notes.
 - **Host:** the program that runs model steps and schedules jobs. In this
   design that is Hermes (section 18).
-- **Maintainer:** the person who decides and merges. Today: Timo Betcke.
+- **Maintainer:** in a kit project, the person who decides and merges (the
+  kit's term). In this repository, the maintainer of tetrafoundry.
+- **User:** the person who runs Refinery in their deployment and reads its
+  artifacts. A user may maintain some registered projects and only follow
+  others (section 8).
 - **Deployment:** one user's choice of machines, jobs, schedules, time zone
   and audience (section 19).
 - **Machine name:** a name the deployment gives to one machine, such as
@@ -94,6 +99,9 @@ not in this repository.
     newer, for the atlas) and, when installed, `gitleaks` (version 8.19 or
     newer, for section 15). A command that needs a missing program exits 1
     and names it.
+3.14 Refinery runs on macOS and Linux. Windows is not supported yet,
+    because the kit's skill links need symbolic links. Nothing else in the
+    design assumes one operating system.
 
 ## 4. Protected paths
 
@@ -211,7 +219,7 @@ experiments, with two rules:
      "git": {"sha": str, "dirty": bool},
      "command": str,
      "params": {str: str|number|bool},
-     "env": {"machine": str, "threads": int|null},   # a machine name from the deployment, never a host name
+     "env": {"machine": str, "threads": int|null},   # a short label the project chooses, never a host name
      "started": str, "finished": str|null,
      "status": "ok"|"failed"|"running",
      "outputs": [str],          # paths relative to the run directory
@@ -248,6 +256,7 @@ with a list of entries:
       key_metrics: [time_s]            # may be empty
       runs:                            # optional; K2 run directories, per machine name
         laptop: [~/runs/example]
+      role: maintainer                 # maintainer | follower; required
       site: auto                       # auto | private | off
       digest: true
       github_writes: none              # none | lessons-prs
@@ -267,6 +276,9 @@ exit 2. A machine name not declared in the deployment also exits 2.
 ### Behaviour and invariants
 - Which projects are registered, and in which order, is the user's choice.
   Refinery has no default project.
+- `role` says whether the user maintains the project. It has no default, so
+  that a project the user only follows never fills the user's "Needs you"
+  list (section 13).
 - `site: auto` means GitHub Pages when the repository is public, and a private
   site when it is private (section 14). The repository's visibility is read
   through `gh` at build time, never cached for more than 24 hours.
@@ -373,7 +385,7 @@ reviewer's job.
 ## 11. Vault writer
 
 ### Purpose
-Write artifacts into the vault without ever destroying text the maintainer
+Write artifacts into the vault without ever destroying text the user
 wrote.
 
 ### Interface
@@ -393,7 +405,7 @@ wrote.
 - A new note is created with the region. An existing note is changed only
   between the markers of that region. Text outside markers is never changed.
 - `sha` is the SHA-256 (first 12 hex digits) of the region text as last
-  written. If the current text has a different hash, the maintainer edited
+  written. If the current text has a different hash, the user edited
   it: the edited text is stored as a feedback item (section 17) before the
   region is rewritten, and `refinery.write/1` reports `edited: true`.
 - `v<n>` increases by one with every rewrite.
@@ -457,11 +469,11 @@ Routing:
 How well the ELI5 reads. The maintainer judges that at milestone gates
 against the golden set (section 18).
 
-## 13. Daily digest
+## 13. Digest
 
 ### Purpose
-One note each morning that says what changed across the registered projects
-and what needs the maintainer.
+One note per digest run that says what changed across the registered
+projects and what needs the user.
 
 ### Interface
 
@@ -474,15 +486,18 @@ computed list `needs_you`.
 ### Behaviour and invariants
 - `--since` defaults to the time of the last digest note that was written.
   If there is none, it defaults to 24 hours ago.
-- `needs_you` is computed, not written by a model. It holds, each with one
-  line saying what is needed:
+- `needs_you` is computed, not written by a model, and only for projects
+  whose `role` is `maintainer`. It holds, each with one line saying what is
+  needed:
   - pull requests that are ready for review (not draft, checks passing);
   - open issues labelled `decision`;
   - open pull requests whose title starts with `ADR-`;
   - milestones whose task issues are all closed and whose milestone issue is
     open (a gate is due or in triage);
   - tasks whose only open blockers are `decision` issues.
-- The note follows section 12. Its sections: Needs you; ELI5 of the day;
+- For projects whose `role` is `follower`, the same items are listed under
+  "Waiting for the maintainer" instead, collapsed.
+- The note follows section 12. Its sections: Needs you; ELI5;
   Worth your attention (merged or ready pull requests routed to main); Milestone
   progress; Routine (collapsed; pull requests by bots grouped);
   Explorations closed; Provenance.
@@ -495,8 +510,7 @@ computed list `needs_you`.
 - Every artifact passes the claim checker of section 10 before it is written.
 
 ### Out of scope
-Delivery to messaging channels or e-mail. The manual planning brief in
-`Planning/`.
+Delivery to messaging channels or e-mail.
 
 ## 14. Code map and atlas
 
@@ -558,7 +572,8 @@ with its default branch.
   plan, acceptance table and gate record.
 - Source links point to files at the commit the page was built from.
 - `site build` rebuilds only pages whose inputs changed. Output goes to
-  `~/sites/<project>/`, outside the vault.
+  the machine's `site_dir` (section 19), in a folder per project, outside
+  the vault.
 - `site publish` publishes to GitHub Pages only when the registry says
   `site: auto` and the repository is public, and only after the publication
   check of section 15 passes. Otherwise it exits 3.
@@ -568,8 +583,8 @@ with its default branch.
 
 ### Out of scope
 Languages without an extractor in the table above. Call graphs beyond the
-`uses` and `implements` edges. Private hosting setup over Tailscale; a private site is a
-folder on disk.
+`uses` and `implements` edges. Serving a private site: it is a folder on
+disk, and how the user serves or shares it is their choice.
 
 ## 15. Publication safety
 
@@ -610,7 +625,8 @@ The excerpt shows at most 4 characters of a match, followed by `…`.
       a Shannon entropy above 4.0 bits per character.
   - **builtin-private**, always runs, because gitleaks does not look for
     these:
-    - absolute home paths (`/Users/<name>/`, `/home/<name>/`);
+    - absolute home paths (`/Users/<name>/`, `/home/<name>/`,
+      `C:\Users\<name>\`);
     - host names from a deny list in the vault, `Refinery/Private.md`, which
       is never published;
     - the machine's own host name, read at scan time.
@@ -684,7 +700,7 @@ the project. A file ending in `.py` is run with the Python that runs
   follows section 12. Its Timeline section gains an entry only when the
   routed main points change.
 - New findings are written to `Refinery/<project>/Findings.md` with status
-  `proposed`. The maintainer accepts or rejects them by ticking a box.
+  `proposed`. The user accepts or rejects them by ticking a box.
 
 ### Out of scope
 Launching runs. Moving data between machines.
@@ -692,8 +708,8 @@ Launching runs. Moving data between machines.
 ## 17. Feedback and learning
 
 ### Purpose
-Improve the artifacts from the maintainer's corrections, and turn patterns in
-the kit's records into proposals the maintainer approves.
+Improve the artifacts from the user's corrections, and turn patterns in the
+kit's records into proposals the user approves.
 
 ### Interface
 
@@ -720,8 +736,9 @@ Feedback item: `{"id", "target", "kind": "irrelevant"|"too_long"|"wrong"|"more_d
 - `proposals apply` acts only on ticked proposals, and records what it did
   in the note. What it may do:
   - add a line to `Profile.md` under "Learned preferences";
-  - add a recipe to the vault proposal for the maintainer to copy;
-  - for a project with `github_writes: lessons-prs`, open a pull request
+  - add a recipe to the vault proposal for the user to copy;
+  - for a project with `role: maintainer` and `github_writes: lessons-prs`,
+    open a pull request
     that adds one Lessons line to that project's `AGENTS.md`, following kit
     rules 7 and 8.
 - Nothing is applied without approval. Nothing is merged by Refinery.
@@ -764,6 +781,8 @@ everything deterministic.
   (section 12) where they apply.
 - Skills are loaded through `skills.external_dirs`, so every machine uses the
   same version from git.
+- When `REFINERY_VAULT` is not set, the plugin sets it from Hermes's
+  `OBSIDIAN_VAULT_PATH`, if that is set.
 - Golden-set entries come from real pull requests, analyses and code in the
   projects the maintainer names. An agent drafts each ideal output. The
   maintainer edits it, and the edited version is the reference: it records
@@ -789,6 +808,7 @@ this repository naming a machine or a time.
       laptop:
         jobs: [ingest]
         facts_dir: ~/Shared/refinery-facts/laptop   # optional; default: the host's plugin data
+        site_dir: ~/sites                           # optional; default: the host's plugin data
       server:
         jobs: [ingest, digest, atlas, mine]
         facts_read: [~/Shared/refinery-facts/laptop] # optional; other machines' fact sheets
@@ -824,7 +844,7 @@ scheduled jobs on the current machine so that they equal
   time.
 - A machine that runs `digest`, `atlas` or `mine` needs `gh` logged in with
   read access to every registered repository.
-- `facts_dir` and `facts_read` are paths on that machine. Refinery does not
+- `facts_dir`, `facts_read` and `site_dir` are paths on that machine. Refinery does not
   care whether they are synced, shared or local (section 16).
 - `publish.require` lists scanners of section 15 that must be installed for
   `site publish` to run. Without it, publication uses whichever scanners are
