@@ -16,6 +16,12 @@ This design covers the kit changes K1, K2 and K3 and the Refinery extension,
 as accepted in `proposals/0001-refinery.md` (Decision section). The proposal
 explains why; this file states what is built.
 
+Refinery does not depend on a particular machine, time zone, schedule, set of
+projects or audience. A user chooses those in their own deployment (sections
+8 and 19). The maintainer's answers in the proposal's Decision section
+describe the maintainer's deployment, which lives in the maintainer's vault,
+not in this repository.
+
 ## 2. Glossary
 
 - **Kit:** the contents of `kit/` at a release tag.
@@ -42,8 +48,12 @@ explains why; this file states what is built.
 - **Host:** the program that runs model steps and schedules jobs. In this
   design that is Hermes (section 18).
 - **Maintainer:** the person who decides and merges. Today: Timo Betcke.
-- **Audience:** PhD students and collaborators. ELI5 text is written for
-  them.
+- **Deployment:** one user's choice of machines, jobs, schedules, time zone
+  and audience (section 19).
+- **Machine name:** a name the deployment gives to one machine, such as
+  `laptop` or `server`. It is never a host name.
+- **Audience:** the readers ELI5 text is written for, set in the deployment
+  (section 19).
 
 ## 3. Conventions
 
@@ -76,6 +86,10 @@ explains why; this file states what is built.
     `run:<run_id>`, `fact:<key>`, `fig:<path>`, `adr:<NNNN>`.
 3.11 Kit text follows the kit's existing style: short sentences, tables for
     rules, no status words.
+3.12 Nothing in the code, the skills or the defaults names a particular
+    machine, host, time zone, schedule, project or audience. These come only
+    from the registry (section 8) and the deployment (section 19). Examples
+    and test fixtures use neutral names (`laptop`, `server`, `example`).
 
 ## 4. Protected paths
 
@@ -193,7 +207,7 @@ experiments, with two rules:
      "git": {"sha": str, "dirty": bool},
      "command": str,
      "params": {str: str|number|bool},
-     "env": {"machine": str, "threads": int|null},   # machine: a class name such as "mac" or "skynet", never a host name
+     "env": {"machine": str, "threads": int|null},   # a machine name from the deployment, never a host name
      "started": str, "finished": str|null,
      "status": "ok"|"failed"|"running",
      "outputs": [str],          # paths relative to the run directory
@@ -222,32 +236,33 @@ One list of the projects Refinery covers, readable and editable in Obsidian.
 `<vault>/Refinery/Projects.md` holds one fenced YAML block (tagged `yaml`)
 with a list of entries:
 
-    - name: tetraloma                  # [a-z0-9-], unique
-      repo: tetracl/tetraloma          # owner/name on GitHub
-      path:                            # local checkout, per machine class
-        mac: ~/projects/tetraloma
-        skynet: ~/projects/tetraloma
+    - name: example                    # [a-z0-9-], unique
+      repo: owner/example              # owner/name on GitHub
+      path:                            # local checkout, per machine name (section 19)
+        laptop: ~/projects/example
+        server: ~/src/example
       key_metrics: [time_s]            # may be empty
-      runs:                            # optional; K2 run directories, per machine class
-        mac: [~/runs/tetraloma]
+      runs:                            # optional; K2 run directories, per machine name
+        laptop: [~/runs/example]
       site: auto                       # auto | private | off
       digest: true
       github_writes: none              # none | lessons-prs
 
-`tf-refinery projects [--machine mac|skynet]` prints `refinery.projects/1`
+`tf-refinery projects [--machine <name>]` prints `refinery.projects/1`
 with paths resolved for that machine.
 
 `<vault>/Refinery/Explain Style.md` holds the explanation contract of section
 12 in prose. Per project, `<vault>/Refinery/<name>/Profile.md` may add
-glossary terms, key metrics and learned preferences.
+glossary terms, key metrics, learned preferences and an audience that
+overrides the deployment's.
 
-The machine class comes from `--machine`, or else from the environment
+The machine name comes from `--machine`, or else from the environment
 variable `REFINERY_MACHINE`. Without either, commands that need a local path
-exit 2.
+exit 2. A machine name not declared in the deployment also exits 2.
 
 ### Behaviour and invariants
-- The first registry lists tetraloma. Further repositories are added by the
-  maintainer, from tetracl and tbetcke.
+- Which projects are registered, and in which order, is the user's choice.
+  Refinery has no default project.
 - `site: auto` means GitHub Pages when the repository is public, and a private
   site when it is private (section 14). The repository's visibility is read
   through `gh` at build time, never cached for more than 24 hours.
@@ -570,7 +585,7 @@ Keep an analysis note current while runs arrive, quoting only computed numbers.
 
 ### Interface
 
-    tf-refinery runs ingest [--machine mac|skynet]       # refinery.ingest/1
+    tf-refinery runs ingest [--machine <name>]           # refinery.ingest/1
     tf-refinery runs query <project> [--status ok] [--param k=v]... [--since <time>]
     tf-refinery analyze <project> <recipe> --runs <run_id>...   # writes a fact sheet; prints its path
 
@@ -580,12 +595,13 @@ Recipe: a Python file in the project's `.refinery/recipes/<name>.py` with
         # returns the "facts", "noise" and "figures" fields of refinery.facts/1
 
 ### Behaviour and invariants
-- Each machine ingests the run directories listed for its machine class.
+- Each machine ingests the run directories listed for its machine name.
   Runs are never copied between machines.
 - The run index is SQLite in the host's plugin data, one per machine, and can
   be rebuilt from the `run.json` files.
-- Ingest runs every 10 minutes and validates each new `run.json` (section 7).
-  Invalid records are skipped and reported.
+- Ingest runs when its job is scheduled or requested (section 19) and
+  validates each new `run.json` (section 7). Invalid records are skipped and
+  reported.
 - Only fact sheets are shared between machines, through the location in
   section 20 (open).
 - `analyze` runs the recipe in a subprocess with the run directories
@@ -681,38 +697,74 @@ everything deterministic.
 ### Out of scope
 Desktop panes and preview widgets (section 20). Hosts other than Hermes.
 
-## 19. Placement and scheduling
+## 19. Deployment and scheduling
 
-| Job | Machine | When | Model |
-| --- | --- | --- | --- |
-| Run ingest | Mac and Skynet, each for its own runs | Every 10 minutes | No |
-| Digest | Skynet | Daily at 07:00 Europe/London | Yes |
-| Atlas | Skynet | Nightly at 02:00 Europe/London | Only when the structural diff is not empty |
-| Feedback harvest and mining | Skynet | Sundays at 18:00 Europe/London | Yes |
-| Explain, analyse, refine | Where the maintainer chats | On request | Yes |
+### Purpose
+Let each user decide where Refinery's jobs run and when, without anything in
+this repository naming a machine or a time.
 
-Skynet needs `gh` logged in with read access to every registered repository,
-and `REFINERY_MACHINE=skynet`. The Mac uses `REFINERY_MACHINE=mac`.
+### Interface
+`<vault>/Refinery/Deployment.md` holds one fenced YAML block (tagged `yaml`):
+
+    audience: "PhD students and collaborators"   # required; ELI5 readers
+    timezone: Europe/London                       # IANA name; required when any schedule is set
+    machines:                                     # machine names, [a-z0-9-]
+      laptop: {jobs: [ingest]}
+      server: {jobs: [ingest, digest, atlas, mine]}
+    schedule:                                     # 5-field cron expressions, in `timezone`
+      ingest: "*/10 * * * *"
+      digest: "0 7 * * *"
+
+The jobs are `ingest` (section 16), `digest` (section 13), `atlas`
+(section 14) and `mine` (feedback harvest and mining, section 17).
+
+    tf-refinery jobs [--machine <name>]   # prints refinery.jobs/1
+
+    {"schema": "refinery.jobs/1", "machine": str, "timezone": str|null,
+     "jobs": [{"job": str, "cron": str, "skill": str|null, "command": str|null}]}
+
+A host command, `/refinery-schedule`, creates, updates or removes the host's
+scheduled jobs on the current machine so that they equal
+`tf-refinery jobs` for that machine.
+
+### Behaviour and invariants
+- There is no default schedule. A job without a `schedule` entry is never
+  scheduled, and can still be run on request.
+- A job runs only on the machines that list it.
+- `ingest` may be listed on any number of machines, each ingesting its own
+  runs. Every other job may be listed on at most one machine, so that no note
+  is written twice. Otherwise `tf-refinery jobs` exits 2.
+- An invalid cron expression, an unknown time zone, an unknown job or an
+  invalid machine name makes `tf-refinery jobs` exit 2, naming the entry.
+- `/refinery-schedule` touches only jobs it created, recognised by a name
+  prefix `refinery-`. Running it twice in a row changes nothing the second
+  time.
+- A machine that runs `digest`, `atlas` or `mine` needs `gh` logged in with
+  read access to every registered repository.
+- The example in the Interface above is an illustration. The repository ships
+  it as `extensions/refinery/examples/Deployment.md` and never reads it.
+
+### Out of scope
+Running jobs without a host scheduler. Running one job on several machines
+for redundancy.
 
 ## 20. Open questions
 
 Decided points are in `proposals/0001-refinery.md`, Decision. These are still
 open:
 
-1. **How fact sheets travel between the Mac and Skynet** (decision 3 says only
-   fact sheets are shared). Options: a vault folder synced by Obsidian Sync
+1. **How fact sheets travel between machines** (section 16 shares only fact
+   sheets). Options: a vault folder synced by Obsidian Sync
    (needs syncing of JSON files enabled); a private git repository; copying
-   over SSH. Blocks M4.
+   over SSH. Blocks M5.
 2. **Mermaid validation without a browser.** `@mermaid-js/mermaid-cli` could
-   not start its browser on the Mac (2026-12-07). Options: Mermaid's parser
+   not start its browser on a test machine (2026-12-07). Options: Mermaid's parser
    under a JavaScript DOM emulation; D2 instead of Mermaid for the site, with
-   Mermaid only in the vault. Blocks M3.
-3. **Times of the atlas and mining jobs** (02:00 and Sunday 18:00 above are
-   the agent's suggestion, not a decision).
-4. **Golden set authorship:** who writes the ideal outputs, and from which
-   repositories. Needed by the M2 gate.
-5. **Run layouts other than K2** (Hydra, MLflow, plain CSV) and Julia and C++
+   Mermaid only in the vault. Blocks M4.
+3. **Golden set authorship:** who writes the ideal outputs, and from which
+   repositories. Needed by the M3 gate.
+4. **Run layouts other than K2** (Hydra, MLflow, plain CSV) and Julia and C++
    code maps: whether and when.
-6. **Entropy-based secret detection** in section 15: whether pattern rules
+5. **Entropy-based secret detection** in section 15: whether pattern rules
    are enough.
-7. **Desktop preview widgets** with feedback buttons: whether wanted.
+6. **Desktop preview widgets** with feedback buttons: whether wanted.

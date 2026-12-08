@@ -25,8 +25,8 @@ Runs: headless Claude Code and Antigravity runs on a scratch fixture project, on
 Depends on: M1
 Design: 3, 8, 9, 10, 11, 12
 Acceptance:
-- `tf-refinery projects --machine mac` on the fixture registry prints the expected `refinery.projects/1`, with paths resolved for the Mac.
-- `tf-refinery projects` exits 2 for each fixture with a duplicate name, an unknown key or a malformed `repo`, and when no machine class is given.
+- `tf-refinery projects --machine laptop` on the fixture registry and deployment prints the expected `refinery.projects/1`, with paths resolved for `laptop`.
+- `tf-refinery projects` exits 2 for each fixture with a duplicate name, an unknown key or a malformed `repo`, when no machine name is given, and when the machine name is not in the deployment.
 - `tf-refinery collect github` on the recorded `gh` fixtures for a kit project prints records equal to the expected `refinery.records/1`.
 - A second `collect github` with unchanged fixtures makes at most one list request per object type, counted by the fake `gh`.
 - Review comments in the fixture set that do not parse are skipped and counted in `unparsed_review_lines`, with the expected count.
@@ -45,6 +45,10 @@ Runs: none
 Depends on: M2
 Design: 12, 13, 18, 19
 Acceptance:
+- `tf-refinery jobs --machine server` on the fixture deployment prints exactly the expected jobs, and a job without a schedule entry is not among them.
+- `tf-refinery jobs` exits 2 for each fixture deployment with a non-ingest job on two machines, an invalid cron expression, an unknown time zone, an unknown job or an invalid machine name.
+- Running `/refinery-schedule` twice on the fixture deployment leaves the host's scheduled jobs equal to `tf-refinery jobs` after the first run and unchanged by the second, and it never changes a job whose name lacks the prefix `refinery-`.
+- No file under `extensions/refinery/` outside `examples/` and `tests/` contains a machine name, a time zone or a cron expression, as checked by a test over the source tree.
 - `tf-refinery digest data` on the fixture set lists in `needs_you` exactly the expected items: ready pull requests, open `decision` issues, open `ADR-` pull requests, milestones with a due gate, and tasks blocked only by decisions.
 - `--since` defaults to the time of the newest digest note in the fixture vault, and to 24 hours before the fixture clock when there is none.
 - On the quiet fixture (no change, empty `needs_you`), the digest job writes no note.
@@ -53,7 +57,7 @@ Acceptance:
 - The plugin loads through Hermes plugin discovery in a temporary `HERMES_HOME` and registers its tools and the commands `/explain`, `/feedback`, `/refine` and `/apply-proposals`.
 - The golden set holds at least 10 pull requests with ideal digest entries.
 Out of scope: delivery outside Obsidian; the atlas (M4); learning (M6).
-Runs: one digest for tetraloma on Skynet, once, at the gate, for the maintainer's review against the golden set
+Runs: one digest over one registered kit project, in the maintainer's deployment, once, at the gate, for the maintainer's review against the golden set
 
 ## M4: Code atlas and publication safety
 
@@ -70,7 +74,7 @@ Acceptance:
 - After a change to one fixture module, `site build` rewrites only the pages whose inputs changed.
 - Every source link in the built fixture site points to a file at the build commit.
 Out of scope: Julia and C++; private hosting over Tailscale; runs (M5).
-Runs: the atlas of tetraloma at one pinned commit, built and scanned on Skynet, once, at the gate; publication only on the maintainer's instruction
+Runs: the atlas of one registered public kit project at one pinned commit, built and scanned in the maintainer's deployment, once, at the gate; publication only on the maintainer's instruction
 
 ## M5: Kit 0.3.0 (K2) and run analysis
 
@@ -79,13 +83,13 @@ Design: 7, 10, 12, 16
 Acceptance:
 - `kit/AGENTS.md` has the optional section "Runs" with the two rules of design section 7, and names 0.3.0 in its version comment, as do `CITATION.cff` and `CHANGELOG.md`.
 - `tf-refinery runs validate` accepts every valid fixture `run.json` and exits 2 for each invalid fixture (missing field, bad `run_id`, absolute or `..` output path, secret pattern).
-- `tf-refinery runs ingest --machine mac` indexes exactly the valid runs in the fixture run directories for the Mac, and reports the invalid ones.
+- `tf-refinery runs ingest --machine laptop` indexes exactly the valid runs in the fixture run directories listed for `laptop`, and reports the invalid ones.
 - A second ingest with no new `run.json` adds no rows.
 - `tf-refinery analyze` with the example recipe writes a fact sheet equal to the expected one, including baseline and noise for every metric.
 - `analyze` stops a recipe that runs longer than 600 seconds and exits 1.
 - The analysis note's Timeline gains an entry when the routed main points change, and no entry otherwise, on the fixture sequence of three ingests.
 Out of scope: HPC; run launchers; adapters for other run layouts; how fact sheets travel between machines (design section 20, question 1).
-Runs: one real sweep from a registered project on the Mac or Skynet, once, at the gate
+Runs: one real sweep from a registered project, in the maintainer's deployment, once, at the gate
 
 ## M6: Feedback and learning
 
@@ -98,4 +102,4 @@ Acceptance:
 - For a ticked preference proposal, `proposals apply` adds exactly one line under "Learned preferences" in the fixture `Profile.md`.
 - For a project with `github_writes: none`, `proposals apply` opens no pull request; for `lessons-prs`, the fake `gh` receives exactly one pull request that adds one Lessons line and ends with the agent-session footer.
 Out of scope: automatic changes to the kit or to Refinery's skills; delivery outside Obsidian.
-Runs: one weekly mining run on Skynet over tetraloma's records, once, at the gate
+Runs: one mining run over one registered kit project's records, in the maintainer's deployment, once, at the gate
