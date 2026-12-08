@@ -66,14 +66,16 @@ Design: 14, 15, 18
 Acceptance:
 - `tf-refinery codemap` on the fixture Rust workspace and the fixture Python package prints the expected nodes and edges.
 - With `--base`, `codemap` reports exactly the added, removed and changed nodes of the fixture diff, and an empty diff for two equal commits.
-- `tf-refinery diagram check` rejects a fixture diagram that names a node absent from the code graph, and one with more than 15 nodes.
-- `diagram check` accepts each valid fixture diagram.
-- `tf-refinery scan` finds every one of the fixture secrets (one per rule of design section 15) and exits 3, with no excerpt longer than 4 characters before the ellipsis.
-- `tf-refinery scan` exits 0 on the clean fixture site.
-- `tf-refinery site publish` exits 3 and publishes nothing for a private fixture repository, for `site: private`, and for a site containing a fixture secret.
+- `tf-refinery diagram render` exits 2 for a fixture spec with a node absent from the code graph, one with an edge that has no graph edge, and one with more than 15 nodes.
+- For each valid fixture spec, `diagram render` writes D2 text equal to the expected file and an SVG that `d2` produced without error.
+- With gitleaks installed, `tf-refinery scan` finds every fixture secret and every fixture home path and host name, exits 3, and lists the scanners `gitleaks` and `builtin-private`.
+- With gitleaks hidden from the path, `scan` finds every fixture secret through `builtin-secrets` and every fixture home path and host name, and exits 3.
+- No excerpt in a scan report shows more than 4 characters before the ellipsis.
+- `tf-refinery scan` exits 0 on the clean fixture site, with and without gitleaks.
+- `tf-refinery site publish` exits 3 and publishes nothing for a private fixture repository, for `site: private`, for a site containing a fixture secret, and when the deployment requires gitleaks and it is not installed.
 - After a change to one fixture module, `site build` rewrites only the pages whose inputs changed.
 - Every source link in the built fixture site points to a file at the build commit.
-Out of scope: Julia and C++; private hosting over Tailscale; runs (M5).
+Out of scope: languages other than Rust and Python (design section 20, question 2); private hosting; runs (M5).
 Runs: the atlas of one registered public kit project at one pinned commit, built and scanned in the maintainer's deployment, once, at the gate; publication only on the maintainer's instruction
 
 ## M5: Kit 0.3.0 (K2) and run analysis
@@ -85,10 +87,11 @@ Acceptance:
 - `tf-refinery runs validate` accepts every valid fixture `run.json` and exits 2 for each invalid fixture (missing field, bad `run_id`, absolute or `..` output path, secret pattern).
 - `tf-refinery runs ingest --machine laptop` indexes exactly the valid runs in the fixture run directories listed for `laptop`, and reports the invalid ones.
 - A second ingest with no new `run.json` adds no rows.
+- `analyze` writes fact sheets only to the machine's `facts_dir`, and the digest and analysis reads find fact sheets in every directory of `facts_read`, on the fixture deployment.
 - `tf-refinery analyze` with the example recipe writes a fact sheet equal to the expected one, including baseline and noise for every metric.
 - `analyze` stops a recipe that runs longer than 600 seconds and exits 1.
 - The analysis note's Timeline gains an entry when the routed main points change, and no entry otherwise, on the fixture sequence of three ingests.
-Out of scope: HPC; run launchers; adapters for other run layouts; how fact sheets travel between machines (design section 20, question 1).
+Out of scope: run launchers; run layouts other than K2 (design section 20, question 2); moving data between machines.
 Runs: one real sweep from a registered project, in the maintainer's deployment, once, at the gate
 
 ## M6: Feedback and learning

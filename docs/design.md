@@ -90,6 +90,10 @@ not in this repository.
     machine, host, time zone, schedule, project or audience. These come only
     from the registry (section 8) and the deployment (section 19). Examples
     and test fixtures use neutral names (`laptop`, `server`, `example`).
+3.13 External programs Refinery calls: `git`, `gh`, `d2` (version 0.6 or
+    newer, for the atlas) and, when installed, `gitleaks` (version 8.19 or
+    newer, for section 15). A command that needs a missing program exits 1
+    and names it.
 
 ## 4. Protected paths
 
@@ -376,6 +380,8 @@ wrote.
 
     tf-refinery note write <relative path under Refinery/> --region <name> <content file>
         # prints refinery.write/1
+    tf-refinery note attach <relative path under Refinery/> <file.svg>
+        # copies an SVG image into the vault; prints refinery.write/1
 
     marker lines:
     <!-- refinery:begin <region> v<n> sha=<12 hex> -->
@@ -394,6 +400,9 @@ wrote.
 - The file is re-read immediately before writing. If it changed in between,
   or if Obsidian has created a conflict copy beside it, nothing is written
   and the command exits 1.
+- `note attach` accepts only `.svg` files, and overwrites only an attachment
+  it wrote before, recognised by its stored hash. Any other existing file
+  exits 3.
 - No other command writes in the vault.
 
 ### Out of scope
@@ -506,7 +515,14 @@ with its default branch.
       "edges": [{"from": str, "to": str, "kind": "contains"|"uses"|"implements"|"calls"}],
       "diff": {"added": [id], "removed": [id], "changed": [id]} | null}
 
-    tf-refinery diagram check <file.mmd> --graph <codegraph.json>   # refinery.diagram/1
+    tf-refinery diagram render <spec.json> --graph <codegraph.json> --out <dir>
+        # writes <name>.d2 and <name>.svg; prints refinery.diagram/1
+
+    diagram spec, schema refinery.diagram_spec/1 (written by the host's model):
+    {"schema": "refinery.diagram_spec/1", "name": str, "title": str,
+     "nodes": [{"id": str, "label": str|null}],      # ids from the code graph
+     "edges": [{"from": str, "to": str, "label": str|null}],
+     "groups": [{"label": str, "nodes": [str]}]}
     tf-refinery site build <project>                                # refinery.site/1
     tf-refinery site publish <project>                              # refinery.publish/1
 
@@ -515,10 +531,14 @@ with its default branch.
   ignored.
 - `--base` adds the structural diff. When the diff is empty, the atlas job
   stops and no model step runs.
-- A diagram passes `diagram check` when it parses as Mermaid and every node
-  label names a node of the code graph at the same ref. A diagram that fails
-  is redrafted at most twice, then left out of the page with a note.
-- Diagrams have at most 15 nodes.
+- Diagrams on the site are D2, rendered to SVG by the `d2` program. The
+  model never writes D2 text: it writes a diagram spec, and `diagram render`
+  turns the spec into D2.
+- `diagram render` exits 2 when a node ID is not in the code graph at the
+  same ref, when an edge has no graph edge between its two nodes or between
+  nodes they contain, or when the spec has more than 15 nodes. A spec that
+  fails is redrafted at most twice, then left out of the page with a note.
+- Rendering is deterministic: the same spec and graph give the same D2 text.
 - Pages: one overview page; one page per crate or top-level Python package;
   one page per closed milestone, showing its structural diff and linking its
   plan, acceptance table and gate record.
@@ -528,11 +548,12 @@ with its default branch.
 - `site publish` publishes to GitHub Pages only when the registry says
   `site: auto` and the repository is public, and only after the publication
   check of section 15 passes. Otherwise it exits 3.
-- `Refinery/<project>/Code Atlas.md` in the vault gets the ELI5, the overview
-  diagram and the site link, through the vault writer.
+- `Refinery/<project>/Code Atlas.md` in the vault gets the ELI5, the
+  overview diagram as an SVG image (`note attach`) and the site link, through
+  the vault writer.
 
 ### Out of scope
-Julia and C++ (section 20). Call graphs across crates beyond `use` and
+Languages other than Rust and Python (section 20). Call graphs across crates beyond `use` and
 `impl` edges. Private hosting setup over Tailscale; a private site is a
 folder on disk.
 
@@ -548,23 +569,43 @@ or anywhere publicly accessible").
     tf-refinery scan <path>...      # prints refinery.scan/1; exit 0 clean, 3 if anything found
 
     refinery.scan/1: {"schema", "files": int,
-      "findings": [{"file": str, "line": int, "rule": str, "excerpt": str}]}
+      "scanners": [{"name": "gitleaks"|"builtin-secrets"|"builtin-private",
+                    "version": str|null}],
+      "findings": [{"file": str, "line": int, "scanner": str, "rule": str,
+                    "excerpt": str}]}
+
+gitleaks is called as `gitleaks dir <path> --no-banner --redact
+--report-format json --report-path <temporary file>`.
 
 The excerpt shows at most 4 characters of a match, followed by `…`.
 
 ### Behaviour and invariants
-- Rules, each a test fixture:
-  - private key blocks (`-----BEGIN … PRIVATE KEY-----`);
-  - GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`);
-  - `sk-` style API keys of 20 or more characters;
-  - AWS access key IDs (`AKIA` + 16 characters);
-  - Slack tokens (`xox[abprs]-`);
-  - assignments `password=`, `secret=`, `token=`, `api_key=` followed by a
-    non-empty value;
-  - absolute home paths (`/Users/<name>/`, `/home/<name>/`);
-  - host names from a deny list in the vault, `Refinery/Private.md`, which is
-    never published;
-  - the machine's own host name, read at scan time.
+- Three scanners, each with test fixtures:
+  - **gitleaks**, when installed: secrets, with its default rules and
+    entropy checks. It is the preferred secret scanner.
+  - **builtin-secrets**, the fallback, runs only when gitleaks is not
+    installed:
+    - private key blocks (`-----BEGIN … PRIVATE KEY-----`);
+    - GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`);
+    - `sk-` style API keys of 20 or more characters;
+    - AWS access key IDs (`AKIA` + 16 characters);
+    - Slack tokens (`xox[abprs]-`);
+    - assignments `password=`, `secret=`, `token=`, `api_key=` followed by
+      a non-empty value;
+    - any other string of 20 or more characters from `[A-Za-z0-9+/_=-]` with
+      a Shannon entropy above 4.0 bits per character.
+  - **builtin-private**, always runs, because gitleaks does not look for
+    these:
+    - absolute home paths (`/Users/<name>/`, `/home/<name>/`);
+    - host names from a deny list in the vault, `Refinery/Private.md`, which
+      is never published;
+    - the machine's own host name, read at scan time.
+- The report names the scanners that ran, so a publication without gitleaks
+  is visible.
+- A deployment may set `publish: {require: [gitleaks]}` (section 19). Then
+  `site publish` exits 3 when gitleaks is not installed.
+- gitleaks ignores low-entropy strings, so fixture secrets are realistic
+  random values, generated once and stored with the tests.
 - `site publish` runs `scan` over the complete output directory immediately
   before publishing and publishes nothing if it finds anything.
 - The atlas is built only from files tracked in git at the published commit.
@@ -575,8 +616,8 @@ The excerpt shows at most 4 characters of a match, followed by `…`.
   standard output and the host's log only.
 
 ### Out of scope
-Scanning the repositories themselves, which is GitHub secret scanning's job.
-Entropy-based detection (section 20).
+Scanning the repositories themselves, which is GitHub secret scanning's job
+(gitleaks can do it too, outside Refinery).
 
 ## 16. Runs and analysis
 
@@ -602,8 +643,13 @@ Recipe: a Python file in the project's `.refinery/recipes/<name>.py` with
 - Ingest runs when its job is scheduled or requested (section 19) and
   validates each new `run.json` (section 7). Invalid records are skipped and
   reported.
-- Only fact sheets are shared between machines, through the location in
-  section 20 (open).
+- Each machine writes fact sheets to its `facts_dir` (section 19) and reads
+  fact sheets from its own `facts_dir` and from every directory in its
+  `facts_read`.
+- Refinery never copies, syncs or sends data between machines. Whether fact
+  sheets are shared, and how (a synced folder, a git repository, a copy job),
+  is the user's choice, made by pointing `facts_dir` and `facts_read` at the
+  shared place.
 - `analyze` runs the recipe in a subprocess with the run directories
   read-only, a timeout of 600 seconds, and no network access where the
   operating system allows it.
@@ -617,7 +663,8 @@ Recipe: a Python file in the project's `.refinery/recipes/<name>.py` with
   `proposed`. The maintainer accepts or rejects them by ticking a box.
 
 ### Out of scope
-HPC clusters (decision 3). Launching runs. Adapters for other run layouts.
+Launching runs. Moving data between machines. Run layouts other than K2
+(section 20).
 
 ## 17. Feedback and learning
 
@@ -695,7 +742,7 @@ everything deterministic.
   same version from git.
 
 ### Out of scope
-Desktop panes and preview widgets (section 20). Hosts other than Hermes.
+Desktop panes and preview widgets: not planned. Hosts other than Hermes.
 
 ## 19. Deployment and scheduling
 
@@ -709,8 +756,14 @@ this repository naming a machine or a time.
     audience: "PhD students and collaborators"   # required; ELI5 readers
     timezone: Europe/London                       # IANA name; required when any schedule is set
     machines:                                     # machine names, [a-z0-9-]
-      laptop: {jobs: [ingest]}
-      server: {jobs: [ingest, digest, atlas, mine]}
+      laptop:
+        jobs: [ingest]
+        facts_dir: ~/Shared/refinery-facts/laptop   # optional; default: the host's plugin data
+      server:
+        jobs: [ingest, digest, atlas, mine]
+        facts_read: [~/Shared/refinery-facts/laptop] # optional; other machines' fact sheets
+    publish:                                      # optional
+      require: [gitleaks]                         # refuse to publish without these scanners
     schedule:                                     # 5-field cron expressions, in `timezone`
       ingest: "*/10 * * * *"
       digest: "0 7 * * *"
@@ -741,6 +794,11 @@ scheduled jobs on the current machine so that they equal
   time.
 - A machine that runs `digest`, `atlas` or `mine` needs `gh` logged in with
   read access to every registered repository.
+- `facts_dir` and `facts_read` are paths on that machine. Refinery does not
+  care whether they are synced, shared or local (section 16).
+- `publish.require` lists scanners of section 15 that must be installed for
+  `site publish` to run. Without it, publication uses whichever scanners are
+  installed and reports them.
 - The example in the Interface above is an illustration. The repository ships
   it as `extensions/refinery/examples/Deployment.md` and never reads it.
 
@@ -750,21 +808,10 @@ for redundancy.
 
 ## 20. Open questions
 
-Decided points are in `proposals/0001-refinery.md`, Decision. These are still
-open:
+Decided points are in `proposals/0001-refinery.md`, Decision, and in the
+maintainer's review of this design. These are still open:
 
-1. **How fact sheets travel between machines** (section 16 shares only fact
-   sheets). Options: a vault folder synced by Obsidian Sync
-   (needs syncing of JSON files enabled); a private git repository; copying
-   over SSH. Blocks M5.
-2. **Mermaid validation without a browser.** `@mermaid-js/mermaid-cli` could
-   not start its browser on a test machine (2026-12-07). Options: Mermaid's parser
-   under a JavaScript DOM emulation; D2 instead of Mermaid for the site, with
-   Mermaid only in the vault. Blocks M4.
-3. **Golden set authorship:** who writes the ideal outputs, and from which
+1. **Golden set authorship:** who writes the ideal outputs, and from which
    repositories. Needed by the M3 gate.
-4. **Run layouts other than K2** (Hydra, MLflow, plain CSV) and Julia and C++
-   code maps: whether and when.
-5. **Entropy-based secret detection** in section 15: whether pattern rules
-   are enough.
-6. **Desktop preview widgets** with feedback buttons: whether wanted.
+2. **Run layouts other than K2, and languages for the code map beyond Rust
+   and Python:** which, and in which milestone.
