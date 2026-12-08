@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | Draft |
+| Status | Accepted, 2026-12-08 (see Decision, at the end) |
 | Author | Timo Betcke |
 | Created | 2026-12-07 |
 | Kit version | Builds on 0.1.0. Proposes kit changes K1 and K2 (§5) |
@@ -711,6 +711,53 @@ versions it reads (for example `kit >= 0.2`, the release that adds K1).
 
     Option (b) keeps everything on GitHub and needs no new mechanism, but it
     makes every exploration visible in the issue list.
+
+---
+
+## Decision
+
+**Accepted on 2026-12-08.** The maintainer said to the agent in a session:
+"Once resolved mark the proposal as accepted."
+
+Answers to the open questions in §16, as the maintainer gave them to the agent
+in a session on 2026-12-08:
+
+| Question | Answer (maintainer's words) | What it means |
+| --- | --- | --- |
+| 1. Projects in scope | "b) tetraloma should be in scope first" | A curated list of repositories across tetracl and tbetcke. tetraloma comes first |
+| 2. ELI5 audience | "answer c" | The ELI5 is written for PhD students and collaborators |
+| 3. Runs | "b) Mac and Skynet" | Runs happen on the Mac and on Skynet. Each machine ingests its own runs, and only fact sheets are shared |
+| 4. Site hosting | "c) But make sure that no secrets are contained in the code atlas or anywhere publicly accessible" | GitHub Pages by default for public repositories. Private repositories get a private site. Nothing published may contain a secret |
+| 5. Delivery | "a) Obsidian only" | The digest and the "Needs you" list go to Obsidian only |
+| 6. Scheduled-job host | "a)" | Skynet, with `gh` read access to the repositories in scope |
+| 7. Approval mechanism | "a" | Approve by ticking boxes in proposal notes, or by saying so in chat |
+| 8. K1 wording | "recommend a solution" | The agent's recommendation applies (see below). The maintainer may override it |
+| 9. Command name | "b" | The command is `tf-refinery` |
+| 10. Work outside the task flow | "recommend an option" | The agent's recommendation applies (see below). The maintainer may override it |
+
+**The agent's recommendations, for questions 8 and 10:**
+
+- **K1 wording.** Keep the four section names: "What was achieved",
+  "Approach and why", "Tried and dropped", "Known issues and risks".
+  - All four are required in every task's pull request, trivial tasks
+    included. "None." is a valid answer.
+  - Each section is at most 600 characters.
+- **K3: exploration issues** (new kit change, minor version).
+  - Exploratory work outside a milestone gets an issue with the label
+    `exploration`.
+  - It is closed with a comment under the same four headings as K1.
+  - This closes gap 1 of §10.1 and needs no mechanism beyond the kit's
+    instructions.
+
+**Where the answers change the text above.** The proposal stays as it was
+discussed. `docs/design.md` carries the decided version and is binding:
+
+- §8, W2: the site is public on GitHub Pages for public repositories, behind
+  a publication safety check, instead of private by default.
+- §9 and throughout: the command is `tf-refinery`.
+- §5: K3 is added and released together with K1.
+- §10.1: gap 1 is closed by K3. Gap 2 is handled by ingesting on each machine
+  and sharing fact sheets.
 
 ---
 
