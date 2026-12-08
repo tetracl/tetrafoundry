@@ -79,8 +79,15 @@ def test_m1_pinned_copy_matches_tag(tmp_path: Path) -> None:
 
 
 def test_pinned_copy_claude_skills_symlinks_and_missing_tag(tmp_path: Path) -> None:
-    """Pinned copy also checks .claude/skills symlinks and missing tags."""
+    """Pinned copy also checks .claude/skills symlinks, git-ignored files, and missing tags."""
     base = _make_pinned_fixture(tmp_path / "base")
+    assert check_pinned_copy(base) == []
+
+    ignored = tmp_path / "ignored"
+    shutil.copytree(base, ignored, symlinks=True)
+    (ignored / ".gitignore").write_text(".DS_Store\n", encoding="utf-8")
+    (ignored / ".agents" / "skills" / "review" / ".DS_Store").write_bytes(b"ignored\n")
+    assert check_pinned_copy(ignored) == []
 
     wrong_target = tmp_path / "wrong_target"
     shutil.copytree(base, wrong_target, symlinks=True)

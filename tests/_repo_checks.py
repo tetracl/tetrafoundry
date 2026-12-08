@@ -26,6 +26,10 @@ _CITATION_VERSION_RE = re.compile(
     r"(?m)^version:\s*(?:(['\"])(?P<quoted>[^'\"]+)\1|(?P<bare>[^\s#]+))\s*(?:#.*)?$"
 )
 _CHANGELOG_HEADING_RE = re.compile(r"(?m)^##\s+(.+?)\s*$")
+_UNRELEASED_HEADING_RE = re.compile(r"^\[?unreleased\]?$", re.IGNORECASE)
+_RELEASE_HEADING_RE = re.compile(
+    r"^\[?(?P<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\]?(?:\s+-\s+\d{4}-\d{2}-\d{2})?$"
+)
 _CHECKS_HEADING_RE = re.compile(r"(?m)^##\s+Checks\s*$")
 _ANY_H2_RE = re.compile(r"(?m)^##\s+")
 _TABLE_SEP_CELL_RE = re.compile(r"^:?-+:?$")
@@ -127,6 +131,15 @@ def _parse_changelog_sections(text: str) -> list[tuple[str, str]]:
     ]
 
 
+def _is_unreleased(heading: str) -> bool:
+    return bool(_UNRELEASED_HEADING_RE.match(heading))
+
+
+def _release_version(heading: str) -> str:
+    match = _RELEASE_HEADING_RE.match(heading)
+    return match.group("version") if match else heading
+
+
 def _meaningful_changelog_lines(body: str) -> list[str]:
     cleaned = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
     return [
@@ -168,7 +181,7 @@ def check_kit_changelog_consistency(
     base_ref: str,
     head_ref: str | None = "HEAD",
 ) -> list[str]:
-    """Verify that any change under kit/ has a matching CHANGELOG.md update."""
+    """Verify any change under kit/ has a matching CHANGELOG.md update (head_ref=None: worktree)."""
     changed_kit = _changed_kit_files(repo_root, base_ref, head_ref)
     if isinstance(changed_kit, str):
         return [changed_kit]
@@ -183,8 +196,8 @@ def check_kit_changelog_consistency(
     )
     head_sections = _parse_changelog_sections(head_changelog)
 
-    base_unreleased = next((b for h, b in base_sections if h.lower() == "unreleased"), "")
-    head_unreleased = next((b for h, b in head_sections if h.lower() == "unreleased"), None)
+    base_unreleased = next((b for h, b in base_sections if _is_unreleased(h)), "")
+    head_unreleased = next((b for h, b in head_sections if _is_unreleased(h)), None)
     if head_unreleased is not None:
         head_lines = _meaningful_changelog_lines(head_unreleased)
         if Counter(head_lines) - Counter(_meaningful_changelog_lines(base_unreleased)):
@@ -199,8 +212,8 @@ def check_kit_changelog_consistency(
     citation_ver = _parse_citation_version_text(
         _read_text_at_ref(repo_root, head_ref, "CITATION.cff") or ""
     )
-    base_released = {h for h, _ in base_sections if h.lower() != "unreleased"}
-    head_released = [(h, b) for h, b in head_sections if h.lower() != "unreleased"]
+    base_released = {_release_version(h) for h, _ in base_sections if not _is_unreleased(h)}
+    head_released = [(_release_version(h), b) for h, b in head_sections if not _is_unreleased(h)]
     if (
         head_ver is not None
         and head_ver != base_ver
@@ -242,9 +255,9 @@ def check_kit_version_alignment(repo_root: Path) -> list[str]:
         problems.append("CHANGELOG.md is missing")
     else:
         released = [
-            h
+            _release_version(h)
             for h, _ in _parse_changelog_sections(changelog_path.read_text(encoding="utf-8"))
-            if h.lower() != "unreleased"
+            if not _is_unreleased(h)
         ]
         if not released:
             problems.append("CHANGELOG.md has no released version heading")
@@ -321,9 +334,13 @@ def check_pinned_copy(repo_root: Path) -> list[str]:
     if problems:
         return problems
 
+    ignored_args = ("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--")
+    ignored_proc = _git_text(repo_root, *ignored_args, ".agents", ".claude/skills")
+    ignored = set(ignored_proc.stdout.split("\0")) if ignored_proc.returncode == 0 else set()
     af, al = _walk_tree(repo_root / ".agents", ".agents")
     cf, cl = _walk_tree(repo_root / ".claude" / "skills", ".claude/skills")
-    act_files, act_links = {**af, **cf}, {**al, **cl}
+    act_files = {rel: path for rel, path in {**af, **cf}.items() if rel not in ignored}
+    act_links = {rel: path for rel, path in {**al, **cl}.items() if rel not in ignored}
 
     for rel, exp_bytes in sorted(exp_files.items()):
         if rel in act_links:

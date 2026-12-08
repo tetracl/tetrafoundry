@@ -6,6 +6,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from tests._repo_checks import (
     REPO_ROOT,
     check_kit_changelog_consistency,
@@ -142,6 +144,12 @@ def test_kit_version_alignment_mismatches(tmp_path: Path) -> None:
 
     (repo / "CITATION.cff").write_text("version: 0.1.0\n", encoding="utf-8")
     (repo / "CHANGELOG.md").write_text(
+        "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-08\n\n- Release.\n",
+        encoding="utf-8",
+    )
+    assert check_kit_version_alignment(repo) == []
+
+    (repo / "CHANGELOG.md").write_text(
         "# Changelog\n\n## Unreleased\n\n## 0.2.0\n\n- Release.\n",
         encoding="utf-8",
     )
@@ -177,11 +185,16 @@ def test_kit_changelog_consistency_live() -> None:
     """Live branch changes under kit/ (committed or working tree) have a CHANGELOG.md update."""
     head_sha = _git(REPO_ROOT, "rev-parse", "HEAD")
     base_ref = _live_base_ref()
+    checked = False
     if base_ref is not None:
         assert check_kit_changelog_consistency(REPO_ROOT, base_ref=base_ref, head_ref=None) == []
+        checked = True
     if base_ref is None or base_ref == head_sha:
         parent = _git_ok(REPO_ROOT, "rev-parse", "--verify", "--quiet", "HEAD~1")
         if parent is not None:
             assert (
                 check_kit_changelog_consistency(REPO_ROOT, base_ref=parent, head_ref="HEAD") == []
             )
+            checked = True
+    if not checked:
+        pytest.skip("no main, origin/main, or HEAD~1 ref available to diff against")

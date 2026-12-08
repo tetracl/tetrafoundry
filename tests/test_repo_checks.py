@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -45,7 +46,7 @@ def test_parse_agents_checks_table_edge_cases(tmp_path: Path) -> None:
 
     repo = tmp_path / "repo"
     repo.mkdir()
-    py = sys.executable
+    py = shlex.quote(sys.executable)
     (repo / "AGENTS.md").write_text(
         "# example: rules\n\n"
         "## Checks\n\n"
