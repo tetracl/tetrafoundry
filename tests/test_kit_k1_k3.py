@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import re
 
-import pytest
-
 from tests._repo_checks import REPO_ROOT
 
 K1_HEADINGS = (
@@ -95,7 +93,6 @@ def test_fidelity_k1_check_content() -> None:
     assert "is a finding" in check_norm
 
 
-@pytest.mark.skip(reason="pending M1.T4")
 def test_m1_kit_k3_exploration() -> None:
     """A7: kit/AGENTS.md lists exploration label and has Exploration section with three rules."""
     text = (REPO_ROOT / "kit" / "AGENTS.md").read_text(encoding="utf-8")
@@ -119,3 +116,50 @@ def test_m1_kit_k3_exploration() -> None:
     assert "600" in section
     for heading in K1_HEADINGS:
         assert heading in section, f"missing K1 heading {heading!r} in Exploration section"
+
+
+def test_kit_k3_skills_table_rules_and_parser_alignment() -> None:
+    """K3 skills-table row, behavioural invariants, and parse_summary alignment in kit/AGENTS.md."""
+    from refinery.summary import parse_summary
+
+    text = (REPO_ROOT / "kit" / "AGENTS.md").read_text(encoding="utf-8")
+
+    skills_match = re.search(rf"(?ms)^## Skills\s*\n(.*?){_NEXT_SECTION}", text)
+    assert skills_match is not None, "missing '## Skills' section in kit/AGENTS.md"
+    explore_rows = [
+        line
+        for line in skills_match.group(1).splitlines()
+        if line.strip().startswith("|") and '"Explore ..."' in line and '"Look into ..."' in line
+    ]
+    assert len(explore_rows) == 1, "expected one skills-table row for Explore / Look into"
+    assert "Exploration" in explore_rows[0]
+
+    section_match = re.search(rf"(?ms)^## Exploration\s*\n(.*?){_NEXT_SECTION}", text)
+    assert section_match is not None, "missing '## Exploration' section in kit/AGENTS.md"
+    section = section_match.group(1)
+    section_norm = " ".join(section.split()).lower()
+
+    assert "gh label create exploration --force" in section
+    assert "never blocks or is blocked by a task" in section_norm
+    assert "comment on the issue" in section_norm
+    assert "exploration issues only" in section_norm
+    assert "`None.`" in section
+    assert "at most 600 characters, counted after trimming" in section_norm
+    assert "checks or runs that ran" in section_norm
+    assert "rules 7 and 8" in section_norm
+    assert "*Posted by an agent session.*" in section
+
+    heading_lines = [line.strip() for line in section.splitlines() if re.match(r"^\s*## .+", line)]
+    assert heading_lines == [f"## {heading}" for heading in K1_HEADINGS]
+    sample = (
+        "\n\n".join(f"{heading}\n\nNone." for heading in heading_lines)
+        + "\n\n*Posted by an agent session.*\n"
+    )
+    parsed = parse_summary(sample)
+    assert parsed["problems"] == []
+    assert parsed["sections"] == {
+        "achieved": "None.",
+        "approach": "None.",
+        "tried": "None.",
+        "issues": "None.",
+    }
