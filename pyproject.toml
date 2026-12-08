@@ -23,6 +23,7 @@ tetrafoundry-refinery = { workspace = true }
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests", "extensions/refinery/tests"]
+addopts = "--strict-markers"
 markers = [
     "milestone: slow or live-agent checks run only in the milestone tier",
 ]

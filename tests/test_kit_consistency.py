@@ -17,7 +17,7 @@ def _git(repo: Path, *args: str) -> str:
 
 @pytest.mark.skip(reason="pending M1.T1")
 def test_m1_kit_changelog_consistency(tmp_path: Path) -> None:
-    """A2: editing kit/ without CHANGELOG.md fails; adding an Unreleased entry passes."""
+    """A2: editing kit/ without an Unreleased entry in CHANGELOG.md fails; adding one passes."""
     repo = tmp_path / "fixture"
     (repo / "kit").mkdir(parents=True)
     _git(repo, "init")
@@ -42,6 +42,14 @@ def test_m1_kit_changelog_consistency(tmp_path: Path) -> None:
     (repo / "kit" / "README.md").write_text("# Kit\n\nUpdated text.\n", encoding="utf-8")
     _git(repo, "add", "kit/README.md")
     _git(repo, "commit", "-m", "edit kit without changelog")
+    assert check_kit_changelog_consistency(repo, base_ref=base_sha, head_ref="HEAD")
+
+    (repo / "CHANGELOG.md").write_text(
+        "# Changelog\n\n## Unreleased\n\n## 0.1.0\n\n- Initial release (clarified).\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "CHANGELOG.md")
+    _git(repo, "commit", "-m", "edit changelog outside Unreleased")
     assert check_kit_changelog_consistency(repo, base_ref=base_sha, head_ref="HEAD")
 
     (repo / "CHANGELOG.md").write_text(

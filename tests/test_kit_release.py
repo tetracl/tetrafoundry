@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import re
-import shutil
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -14,13 +15,28 @@ from tests._repo_checks import REPO_ROOT
 EXPECTED_SKILLS = {"decision", "draft-design", "implement-task", "plan-milestone", "review"}
 
 
+def _export_committed_kit(dest: Path) -> None:
+    proc = subprocess.run(
+        ["git", "archive", "HEAD", "--", "kit"],
+        cwd=REPO_ROOT,
+        check=True,
+        capture_output=True,
+    )
+    with tarfile.open(fileobj=io.BytesIO(proc.stdout)) as archive:
+        for member in archive.getmembers():
+            if member.name == "kit" or not member.name.startswith("kit/"):
+                continue
+            member.name = member.name.removeprefix("kit/")
+            archive.extract(member, dest, filter="tar")
+
+
 @pytest.mark.skip(reason="pending M1.T5")
 def test_m1_kit_copy_and_links(tmp_path: Path) -> None:
-    """A8: copying kit/ into an empty git repo gives 5 resolving skill links and v0.2.0."""
+    """A8: copying committed kit/ into an empty git repo gives 5 resolving links and v0.2.0."""
     project = tmp_path / "project"
     project.mkdir()
     subprocess.run(["git", "init"], cwd=project, check=True, capture_output=True, text=True)
-    shutil.copytree(REPO_ROOT / "kit", project, symlinks=True, dirs_exist_ok=True)
+    _export_committed_kit(project)
 
     entries = {p.name: p for p in (project / ".claude" / "skills").iterdir()}
     assert set(entries) == EXPECTED_SKILLS

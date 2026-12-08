@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -25,16 +24,14 @@ FIXTURE_CASES = (
 
 def _tf_refinery_bin() -> str:
     candidate = Path(sys.executable).parent / "tf-refinery"
-    resolved = str(candidate) if candidate.exists() else shutil.which("tf-refinery")
-    assert resolved is not None, "tf-refinery command not found in environment"
-    return resolved
+    assert candidate.is_file(), f"tf-refinery not installed in active environment: {candidate}"
+    return str(candidate)
 
 
 @pytest.mark.skip(reason="pending M1.T2")
 def test_m1_parse_summary_fixtures() -> None:
     """A6: tf-refinery parse-summary matches expected problems for all 8 fixture descriptions."""
     exe = _tf_refinery_bin()
-    assert len(FIXTURE_CASES) == 8
     for case in FIXTURE_CASES:
         input_path = FIXTURES_DIR / f"{case}.md"
         expected_path = FIXTURES_DIR / f"{case}.expected.json"

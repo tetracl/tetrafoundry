@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -15,9 +14,8 @@ from tests._agent_harness import AgentName, run_implement_task_fixture
 
 def _tf_refinery_bin() -> str:
     candidate = Path(sys.executable).parent / "tf-refinery"
-    resolved = str(candidate) if candidate.exists() else shutil.which("tf-refinery")
-    assert resolved is not None, "tf-refinery command not found in environment"
-    return resolved
+    assert candidate.is_file(), f"tf-refinery not installed in active environment: {candidate}"
+    return str(candidate)
 
 
 @pytest.mark.milestone
