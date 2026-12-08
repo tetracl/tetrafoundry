@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from refinery.summary import parse_summary
 
@@ -22,14 +24,27 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _read_source(source: str) -> str:
+    if source == "-":
+        if sys.stdin is None:
+            raise OSError("standard input is closed")
+        if hasattr(sys.stdin, "buffer"):
+            return sys.stdin.buffer.read().decode("utf-8-sig")
+        return sys.stdin.read().removeprefix("\ufeff")
+    return Path(source).read_text(encoding="utf-8-sig")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point for the tf-refinery CLI."""
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "parse-summary":
         try:
-            parse_summary("")
-        except NotImplementedError as exc:
-            print(str(exc), file=sys.stderr)
-            return 1
+            text = _read_source(args.source)
+        except (OSError, UnicodeDecodeError) as exc:
+            print(f"tf-refinery parse-summary: cannot read {args.source}: {exc}", file=sys.stderr)
+            return 2
+        result = parse_summary(text)
+        print(json.dumps(result, indent=2, ensure_ascii=True))
+        return 0
     return 2

@@ -1,0 +1,10 @@
+{
+  "schema": "refinery.summary/1",
+  "sections": {
+    "achieved": "Implemented the summary parser and command-line entry point for the example project.",
+    "approach": "Used a single-pass line scanner with explicit heading matching so order and level checks never guess.",
+    "tried": "Regular expressions over the full document were dropped because fenced code blocks can contain heading-like lines.",
+    "issues": "None."
+  },
+  "problems": []
+}

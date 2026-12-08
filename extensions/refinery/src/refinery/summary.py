@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 SCHEMA = "refinery.summary/1"
 MAX_SECTION_CHARS = 600
+AGENT_SESSION_FOOTER = "*Posted by an agent session.*"
 SUMMARY_HEADINGS: tuple[tuple[str, str], ...] = (
     ("achieved", "What was achieved"),
     ("approach", "Approach and why"),
@@ -13,7 +15,204 @@ SUMMARY_HEADINGS: tuple[tuple[str, str], ...] = (
     ("issues", "Known issues and risks"),
 )
 
+_HEADING_BY_LINE: dict[str, tuple[int, str]] = {
+    f"## {title}": (index, key) for index, (key, title) in enumerate(SUMMARY_HEADINGS)
+}
+_ATX_HEADING_RE = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+.*|[ \t]*)$")
+_BLOCKQUOTE_PREFIX_RE = re.compile(r"^ {0,3}>[ \t]?")
+_LIST_MARKER_PREFIX_RE = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+")
+_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
+def _leading_indent(text: str) -> int:
+    width = 0
+    for ch in text:
+        if ch == " ":
+            width += 1
+        elif ch == "\t":
+            width += 4 - (width % 4)
+        else:
+            break
+    return width
+
+
+def _strip_container_prefixes(line: str) -> tuple[str, int, int]:
+    """Strip leading CommonMark blockquote and list-marker prefixes."""
+    rest = line
+    blockquote_depth = 0
+    list_indent = 0
+    while True:
+        bq = _BLOCKQUOTE_PREFIX_RE.match(rest)
+        if bq is not None:
+            rest = rest[bq.end() :]
+            blockquote_depth += 1
+            list_indent = 0
+            continue
+        lm = _LIST_MARKER_PREFIX_RE.match(rest)
+        if lm is not None:
+            list_indent += len(lm.group(0).expandtabs(4))
+            rest = rest[lm.end() :]
+            continue
+        break
+    return rest, blockquote_depth, list_indent
+
+
+def _strip_blockquotes(line: str, max_depth: int) -> tuple[str, int]:
+    """Strip up to max_depth leading blockquote markers from a line."""
+    rest = line
+    depth = 0
+    while depth < max_depth:
+        bq = _BLOCKQUOTE_PREFIX_RE.match(rest)
+        if bq is None:
+            break
+        rest = rest[bq.end() :]
+        depth += 1
+    return rest, depth
+
+
+def _match_opening_fence(line: str) -> tuple[str, int, int, int] | None:
+    rest, blockquote_depth, list_indent = _strip_container_prefixes(line)
+    match = _FENCE_OPEN_RE.match(rest)
+    if match is None:
+        return None
+    fence, info = match.groups()
+    if fence[0] == "`" and "`" in info:
+        return None
+    return fence[0], len(fence), blockquote_depth, list_indent
+
+
+def _is_closing_fence(rest: str, fence_char: str, fence_len: int, *, allow_indent: bool) -> bool:
+    stripped = rest.lstrip(" \t")
+    if not allow_indent and _leading_indent(rest) > 3:
+        return False
+    trimmed = stripped.rstrip(" \t")
+    return len(trimmed) >= fence_len and set(trimmed) == {fence_char}
+
+
+def _longest_in_order(indices: list[int]) -> set[int]:
+    """Return canonical indices in the longest strictly increasing subsequence.
+
+    Equal-length ties prefer the lexicographically smallest tuple of canonical indices.
+    """
+    best: tuple[int, ...] = ()
+    dp: list[tuple[int, ...]] = []
+    for i, idx in enumerate(indices):
+        seq = (idx,)
+        for j in range(i):
+            if indices[j] < idx:
+                cand = dp[j] + (idx,)
+                if len(cand) > len(seq) or (len(cand) == len(seq) and cand < seq):
+                    seq = cand
+        dp.append(seq)
+        if len(seq) > len(best) or (len(seq) == len(best) and seq < best):
+            best = seq
+    return set(best)
+
+
+def _clean_section_body(lines: list[tuple[str, bool]]) -> str:
+    """Trim section body lines and drop a trailing standalone agent-session footer."""
+    end = len(lines)
+    while end > 0 and not lines[end - 1][0].strip():
+        end -= 1
+    if end > 0 and not lines[end - 1][1] and lines[end - 1][0].strip() == AGENT_SESSION_FOOTER:
+        end -= 1
+    return "\n".join(line for line, _in_fence in lines[:end]).strip()
+
 
 def parse_summary(text: str) -> dict[str, Any]:
-    """Parse a markdown summary into a refinery.summary/1 dictionary."""
-    raise NotImplementedError("parse_summary is implemented in M1.T2")
+    """Parse a markdown summary into a refinery.summary/1 dictionary.
+
+    Recognises exact literal ``## <title>`` headings outside fenced code blocks
+    and HTML comments. Container-fence tracking inspects blockquote and
+    list-marker prefixes on the fence-opening line itself rather than full
+    multi-line CommonMark list continuation parsing.
+    """
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+    captured: dict[str, list[tuple[str, bool]]] = {}
+    seen_order: list[int] = []
+    current_key: str | None = None
+    fence_char: str | None = None
+    fence_len = 0
+    fence_bq_depth = 0
+    fence_min_indent = 0
+    in_html_comment = False
+
+    for line in lines:
+        if fence_char is not None:
+            rest, depth = _strip_blockquotes(line, fence_bq_depth) if fence_bq_depth else (line, 0)
+            if depth < fence_bq_depth:
+                fence_char = None
+            elif _is_closing_fence(rest, fence_char, fence_len, allow_indent=fence_min_indent > 0):
+                if current_key is not None:
+                    captured[current_key].append((line, True))
+                fence_char = None
+                continue
+            elif fence_min_indent > 0 and rest.strip() and _leading_indent(rest) < fence_min_indent:
+                fence_char = None
+            else:
+                if current_key is not None:
+                    captured[current_key].append((line, True))
+                continue
+
+        if in_html_comment:
+            if current_key is not None:
+                captured[current_key].append((line, False))
+            if "-->" in line:
+                in_html_comment = False
+            continue
+
+        stripped_left = line.lstrip(" \t")
+        if stripped_left.startswith("<!--"):
+            if "-->" not in stripped_left[4:]:
+                in_html_comment = True
+            if current_key is not None:
+                captured[current_key].append((line, False))
+            continue
+
+        opened = _match_opening_fence(line)
+        if opened is not None:
+            fence_char, fence_len, fence_bq_depth, fence_min_indent = opened
+            if current_key is not None:
+                captured[current_key].append((line, True))
+            continue
+
+        matched = _HEADING_BY_LINE.get(line.rstrip(" \t"))
+        if matched is not None:
+            index, key = matched
+            if key not in captured:
+                captured[key] = []
+                seen_order.append(index)
+                current_key = key
+            else:
+                current_key = None
+            continue
+
+        if _ATX_HEADING_RE.match(line):
+            current_key = None
+            continue
+
+        if current_key is not None:
+            captured[current_key].append((line, False))
+
+    valid_indices = _longest_in_order(seen_order)
+    sections: dict[str, str | None] = {}
+    problems: list[dict[str, str]] = []
+    for index, (key, _title) in enumerate(SUMMARY_HEADINGS):
+        if index not in valid_indices:
+            sections[key] = None
+            problems.append({"section": key, "kind": "missing"})
+            continue
+
+        body = _clean_section_body(captured[key])
+        sections[key] = body
+        if not body:
+            problems.append({"section": key, "kind": "empty"})
+        elif len(body) > MAX_SECTION_CHARS:
+            problems.append({"section": key, "kind": "too_long"})
+
+    return {
+        "schema": SCHEMA,
+        "sections": sections,
+        "problems": problems,
+    }

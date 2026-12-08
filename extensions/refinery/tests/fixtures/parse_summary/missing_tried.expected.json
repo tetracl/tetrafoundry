@@ -1,0 +1,15 @@
+{
+  "schema": "refinery.summary/1",
+  "sections": {
+    "achieved": "Added deterministic fixture checks for the example project.",
+    "approach": "Kept the parser free of external dependencies.",
+    "tried": null,
+    "issues": "None."
+  },
+  "problems": [
+    {
+      "section": "tried",
+      "kind": "missing"
+    }
+  ]
+}
