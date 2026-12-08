@@ -1,3 +1,11 @@
 # Agent worktrees
 .claude/worktrees/
 .DS_Store
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/

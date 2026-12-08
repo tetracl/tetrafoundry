@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tetrafoundry-refinery"
+version = "0.1.0"
+description = "Deterministic CLI and tooling for tetrafoundry Refinery"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+tf-refinery = "refinery.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/refinery"]
