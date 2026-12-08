@@ -27,9 +27,9 @@ def build_parser() -> argparse.ArgumentParser:
 def _read_source(source: str) -> str:
     if source == "-":
         if hasattr(sys.stdin, "buffer"):
-            return sys.stdin.buffer.read().decode("utf-8")
-        return sys.stdin.read()
-    return Path(source).read_text(encoding="utf-8")
+            return sys.stdin.buffer.read().decode("utf-8-sig")
+        return sys.stdin.read().removeprefix("\ufeff")
+    return Path(source).read_text(encoding="utf-8-sig")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -43,6 +43,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"tf-refinery parse-summary: cannot read {args.source}: {exc}", file=sys.stderr)
             return 2
         result = parse_summary(text)
-        print(json.dumps(result, indent=2, ensure_ascii=False))
+        print(json.dumps(result, indent=2, ensure_ascii=True))
         return 0
     return 2
