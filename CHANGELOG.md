@@ -6,6 +6,15 @@ the rules in [WORKFLOW.md](WORKFLOW.md#versions-and-releases).
 
 ## Unreleased
 
+### Added
+
+- Pull request summary sections (K1): `implement-task` step 5 now requires
+  four level-2 summary headings (`What was achieved`, `Approach and why`,
+  `Tried and dropped`, `Known issues and risks`) in every task pull request
+  (including trivial tasks), and `review/references/fidelity.md` checks
+  them against the code and checks that ran. To adopt this change, projects
+  copy `.agents/` from the release.
+
 ### Repository
 
 - tetrafoundry now follows its own workflow: a pinned copy of kit 0.1.0 at
