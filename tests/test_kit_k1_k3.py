@@ -139,7 +139,10 @@ def test_kit_k3_skills_table_rules_and_parser_alignment() -> None:
     section = section_match.group(1)
     section_norm = " ".join(section.split()).lower()
 
+    assert "gh label create exploration --force" in section
     assert "never blocks or is blocked by a task" in section_norm
+    assert "comment on the issue" in section_norm
+    assert "exploration issues only" in section_norm
     assert "`None.`" in section
     assert "at most 600 characters, counted after trimming" in section_norm
     assert "checks or runs that ran" in section_norm

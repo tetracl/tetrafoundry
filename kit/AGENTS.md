@@ -75,8 +75,9 @@ For exploratory work outside a milestone (an investigation, a quick
 experiment, a one-off analysis):
 
 1. Before exploring, create an issue titled `Explore: <question>`,
-   labelled `exploration`. It is not a sub-issue of a milestone, and it
-   never blocks or is blocked by a task.
+   labelled `exploration` (create the label once with
+   `gh label create exploration --force` if it is missing). It is not a
+   sub-issue of a milestone, and it never blocks or is blocked by a task.
 2. Commit nothing to the main branch. Code worth keeping becomes a task
    through the normal plan.
 3. When done, or when stopping, comment on the issue with the four summary
@@ -93,8 +94,10 @@ experiment, a one-off analysis):
 
 Rules for the closing comment:
 - Use exact heading level (`##`), spelling, case and order, at the start
-  of the line; do not put subheadings inside a section body, and put no
-  plain text after the four sections except the agent-session footer.
+  of the line; do not put subheadings inside a section body.
+- Put any other closing notes before the four summary sections, or under
+  their own `##` heading, so no plain text follows a summary section
+  except the agent-session footer.
 - `None.` is a valid section body; do not leave a section empty.
 - Each section body is at most 600 characters, counted after trimming.
 - Numbers in `What was achieved` come only from checks or runs that ran.
