@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -9,15 +10,19 @@ import pytest
 
 from tests._repo_checks import check_kit_changelog_consistency
 
+_GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+
 
 def _git(repo: Path, *args: str) -> str:
-    proc = subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
+    proc = subprocess.run(
+        ["git", *args], cwd=repo, env=_GIT_ENV, check=True, capture_output=True, text=True
+    )
     return proc.stdout.strip()
 
 
 @pytest.mark.skip(reason="pending M1.T1")
 def test_m1_kit_changelog_consistency(tmp_path: Path) -> None:
-    """A2: editing kit/ without an Unreleased entry in CHANGELOG.md fails; adding one passes."""
+    """A2: editing kit/ without a new Unreleased entry in CHANGELOG.md fails; adding one passes."""
     repo = tmp_path / "fixture"
     (repo / "kit").mkdir(parents=True)
     _git(repo, "init")
@@ -32,7 +37,7 @@ def test_m1_kit_changelog_consistency(tmp_path: Path) -> None:
     (repo / "kit" / "README.md").write_text("# Kit\n", encoding="utf-8")
     (repo / "CITATION.cff").write_text("version: 0.1.0\n", encoding="utf-8")
     (repo / "CHANGELOG.md").write_text(
-        "# Changelog\n\n## Unreleased\n\n## 0.1.0\n\n- Initial release.\n",
+        "# Changelog\n\n## Unreleased\n\n- Pre-existing note.\n\n## 0.1.0\n\n- Initial release.\n",
         encoding="utf-8",
     )
     _git(repo, "add", ".")
@@ -45,7 +50,8 @@ def test_m1_kit_changelog_consistency(tmp_path: Path) -> None:
     assert check_kit_changelog_consistency(repo, base_ref=base_sha, head_ref="HEAD")
 
     (repo / "CHANGELOG.md").write_text(
-        "# Changelog\n\n## Unreleased\n\n## 0.1.0\n\n- Initial release (clarified).\n",
+        "# Changelog\n\n## Unreleased\n\n- Pre-existing note.\n\n"
+        "## 0.1.0\n\n- Initial release (clarified).\n",
         encoding="utf-8",
     )
     _git(repo, "add", "CHANGELOG.md")
@@ -53,7 +59,8 @@ def test_m1_kit_changelog_consistency(tmp_path: Path) -> None:
     assert check_kit_changelog_consistency(repo, base_ref=base_sha, head_ref="HEAD")
 
     (repo / "CHANGELOG.md").write_text(
-        "# Changelog\n\n## Unreleased\n\n- Updated kit README.\n\n## 0.1.0\n\n- Initial release.\n",
+        "# Changelog\n\n## Unreleased\n\n- Pre-existing note.\n- Updated kit README.\n\n"
+        "## 0.1.0\n\n- Initial release.\n",
         encoding="utf-8",
     )
     _git(repo, "add", "CHANGELOG.md")

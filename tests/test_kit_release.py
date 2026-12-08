@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import re
 import subprocess
 import tarfile
@@ -13,21 +14,23 @@ import pytest
 from tests._repo_checks import REPO_ROOT
 
 EXPECTED_SKILLS = {"decision", "draft-design", "implement-task", "plan-milestone", "review"}
+_GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
 
 
 def _export_committed_kit(dest: Path) -> None:
     proc = subprocess.run(
-        ["git", "archive", "HEAD", "--", "kit"],
-        cwd=REPO_ROOT,
-        check=True,
-        capture_output=True,
+        ["git", "archive", "HEAD", "--", "kit"], cwd=REPO_ROOT, check=True, capture_output=True
     )
+    use_filter = hasattr(tarfile, "tar_filter")
     with tarfile.open(fileobj=io.BytesIO(proc.stdout)) as archive:
         for member in archive.getmembers():
             if member.name == "kit" or not member.name.startswith("kit/"):
                 continue
             member.name = member.name.removeprefix("kit/")
-            archive.extract(member, dest, filter="tar")
+            if use_filter:
+                archive.extract(member, dest, filter="tar")
+            else:
+                archive.extract(member, dest)
 
 
 @pytest.mark.skip(reason="pending M1.T5")
@@ -35,7 +38,9 @@ def test_m1_kit_copy_and_links(tmp_path: Path) -> None:
     """A8: copying committed kit/ into an empty git repo gives 5 resolving links and v0.2.0."""
     project = tmp_path / "project"
     project.mkdir()
-    subprocess.run(["git", "init"], cwd=project, check=True, capture_output=True, text=True)
+    subprocess.run(
+        ["git", "init"], cwd=project, env=_GIT_ENV, check=True, capture_output=True, text=True
+    )
     _export_committed_kit(project)
 
     entries = {p.name: p for p in (project / ".claude" / "skills").iterdir()}

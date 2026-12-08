@@ -14,6 +14,8 @@ K1_HEADINGS = (
     "Tried and dropped",
     "Known issues and risks",
 )
+_K1_ALT = "|".join(rf"{re.escape(h)}\b" for h in K1_HEADINGS)
+_NEXT_SECTION = rf"(?=^## (?!{_K1_ALT})|\Z)"
 
 
 @pytest.mark.skip(reason="pending M1.T3")
@@ -21,13 +23,13 @@ def test_m1_implement_task_k1_headings() -> None:
     """A4: kit implement-task step 5 names the four K1 level-2 headings in order."""
     path = REPO_ROOT / "kit" / ".agents" / "skills" / "implement-task" / "SKILL.md"
     text = path.read_text(encoding="utf-8")
-    step5_match = re.search(r"(?ms)^## 5\. Pull request\b.*?\n(.*?)(?=^## |\Z)", text)
+    step5_match = re.search(rf"(?ms)^## 5\. Pull request\b.*?\n(.*?){_NEXT_SECTION}", text)
     assert step5_match is not None, "missing '## 5. Pull request' section in implement-task"
     step5 = step5_match.group(1)
 
     positions: list[int] = []
     for heading in K1_HEADINGS:
-        match = re.search(rf"(?m)^[ \t]*## {re.escape(heading)}[ \t]*$", step5)
+        match = re.search(rf"(?<!#)## {re.escape(heading)}(?!\w)", step5)
         assert match is not None, (
             f"missing level-2 heading '## {heading}' in step 5 of {path.relative_to(REPO_ROOT)}"
         )
@@ -40,7 +42,7 @@ def test_m1_fidelity_k1_headings() -> None:
     """A5: kit fidelity review brief names all four K1 headings in its Check section."""
     path = REPO_ROOT / "kit" / ".agents" / "skills" / "review" / "references" / "fidelity.md"
     text = path.read_text(encoding="utf-8")
-    check_match = re.search(r"(?ms)^## Check\s*\n(.*?)(?=^## |\Z)", text)
+    check_match = re.search(rf"(?ms)^## Check\s*\n(.*?){_NEXT_SECTION}", text)
     assert check_match is not None, "missing '## Check' section in fidelity.md"
     check_section = check_match.group(1)
     for heading in K1_HEADINGS:
@@ -57,13 +59,19 @@ def test_m1_kit_k3_exploration() -> None:
     assert labels_match is not None, "missing 'Labels in use:' bullet in kit/AGENTS.md"
     assert "`exploration`" in labels_match.group(1), "missing `exploration` label in kit/AGENTS.md"
 
-    section_match = re.search(r"(?ms)^## Exploration\s*\n(.*?)(?=^## |\Z)", text)
+    section_match = re.search(rf"(?ms)^## Exploration\s*\n(.*?){_NEXT_SECTION}", text)
     assert section_match is not None, "missing '## Exploration' section in kit/AGENTS.md"
     section = section_match.group(1)
-    for num in ("1", "2", "3"):
-        assert re.search(rf"(?m)^\s*{num}\.\s", section), f"missing rule {num} in Exploration"
-    for token in ("Explore:", "exploration", "milestone", "main branch", "600"):
-        assert token in section, f"missing {token!r} in Exploration section"
+
+    rules = {
+        m.group(1): m.group(2)
+        for m in re.finditer(r"(?ms)^\s*([123])\.\s+(.*?)(?=^\s*[123]\.\s|\Z)", section)
+    }
+    assert set(rules) == {"1", "2", "3"}, "Exploration section must have numbered rules 1, 2, and 3"
+    assert "Explore:" in rules["1"] and "exploration" in rules["1"]
+    assert "sub-issue" in rules["1"] and "milestone" in rules["1"]
+    assert "main branch" in rules["2"] and "task" in rules["2"] and "plan" in rules["2"]
+    assert "close" in rules["3"].lower() and "rule 9" in rules["3"].lower()
+    assert "600" in section
     for heading in K1_HEADINGS:
         assert heading in section, f"missing K1 heading {heading!r} in Exploration section"
-    assert "close" in section.lower() and "rule 9" in section.lower()
