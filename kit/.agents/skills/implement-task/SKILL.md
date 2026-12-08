@@ -48,9 +48,23 @@ for a decision when the code cannot do what the design states.
 
 1. Run the `full` check. Fix until it passes.
 2. Push, and open a draft pull request, `gh pr create --draft`, titled
-   `<task id>: <what changed>`, with these sections in its description:
-   `Closes #<issue>`; acceptance rows covered; checks run; deviations from
-   the plan; anything the maintainer must look at.
+   `<task id>: <what changed>`. Its description includes `Closes #<issue>`,
+   acceptance rows covered, checks run, deviations from the plan, anything
+   the maintainer must look at, and these four summary sections as exact
+   level-2 Markdown headings, in this order:
+
+       ## What was achieved
+       ## Approach and why
+       ## Tried and dropped
+       ## Known issues and risks
+
+   Rules for the four summary sections:
+   - Required in every task's pull request, trivial tasks included.
+   - Use exact heading level (`##`), spelling, case and order, at the start
+     of the line; do not put subheadings inside a section body.
+   - `"None."` is a valid section body; do not leave a section empty.
+   - Each section body is at most 600 characters, counted after trimming.
+   - Numbers in `What was achieved` come only from checks or runs that ran.
 3. Unless the plan marks the task trivial, run the review skill in task
    mode. At most two rounds.
 4. When checks and review are complete: `gh pr ready <n>`, and tell the
