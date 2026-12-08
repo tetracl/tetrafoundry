@@ -1,0 +1,718 @@
+# tetrafoundry: design
+
+## 1. Purpose
+
+tetrafoundry ships two things to researchers who develop scientific software
+with coding agents.
+
+- **The kit** (`kit/`). An instruction-only workflow: one `AGENTS.md` and
+  skills that any coding agent follows. Projects copy it from a release tag.
+- **Refinery** (`extensions/refinery/`). An optional extension that reads the
+  records the kit produces (pull requests, issue notes, review findings,
+  plans, ADRs, gate records, run records) and turns them into short,
+  evidence-backed explanations in an Obsidian vault and on a static site.
+
+This design covers the kit changes K1, K2 and K3 and the Refinery extension,
+as accepted in `proposals/0001-refinery.md` (Decision section). The proposal
+explains why; this file states what is built.
+
+## 2. Glossary
+
+- **Kit:** the contents of `kit/` at a release tag.
+- **Kit project:** a repository that copied the kit and records its version
+  in the comment at the top of its `AGENTS.md`.
+- **Task record:** the normalised facts about one task: its issue, its pull
+  request, its review rounds and its plan entries (section 9).
+- **K1 summary:** the four sections of section 5 in a task's pull request
+  description.
+- **Exploration:** work outside a milestone, recorded as an issue with the
+  label `exploration` (section 6).
+- **Run:** one execution of a project's code that writes a run record
+  (section 7).
+- **Fact sheet:** a JSON file of numbers computed by code, never by a model
+  (section 10). Text may quote only numbers that appear in a fact sheet or a
+  task record.
+- **Artifact:** a note or page that Refinery writes: digest, analysis note,
+  atlas page.
+- **Generated region:** text in a vault note between Refinery's begin and end
+  markers (section 11).
+- **Registry:** the list of projects Refinery covers (section 8).
+- **Vault:** the Obsidian vault at the path in the environment variable
+  `OBSIDIAN_VAULT_PATH`.
+- **Host:** the program that runs model steps and schedules jobs. In this
+  design that is Hermes (section 18).
+- **Maintainer:** the person who decides and merges. Today: Timo Betcke.
+- **Audience:** PhD students and collaborators. ELI5 text is written for
+  them.
+
+## 3. Conventions
+
+3.1 Refinery is Python, version 3.11 or newer. The package is
+    `tetrafoundry-refinery` in `extensions/refinery/`, the import name is
+    `refinery`, and the command is `tf-refinery`.
+3.2 The `tf-refinery` command never calls a model. Every model step runs in
+    the host, through the skills of section 18. Everything `tf-refinery` does
+    is deterministic and testable without a model or a network.
+3.3 Commands that produce data print one JSON document to standard output.
+    Every JSON document has a field `schema` of the form `refinery.<name>/<n>`.
+    Messages for people go to standard error.
+3.4 Exit codes: 0 success; 1 failure; 2 bad arguments or bad input; 3 refused
+    for safety (sections 11 and 15).
+3.5 Times are UTC, written in ISO 8601 with seconds, for example
+    `2026-12-08T07:00:00Z`.
+3.6 Refinery reads GitHub only through the `gh` command and repositories only
+    through `git`. Its only write to GitHub is the Lessons pull request of
+    section 17, and only for a project whose registry entry allows it.
+3.7 Refinery writes in the vault only under `Refinery/`, and only through the
+    vault writer of section 11.
+3.8 Nothing Refinery writes contains a secret, a host name or an absolute
+    path outside the repository it describes. Section 15 defines the check.
+    It is required for everything published and recommended for everything
+    else.
+3.9 ELI5 text: 1 to 3 sentences, no jargon, written for the audience of
+    section 2.
+3.10 Every claim in an artifact carries at least one evidence handle:
+    `pr:<n>`, `issue:<n>`, `commit:<sha>`, `file:<path>[:<line>]`,
+    `run:<run_id>`, `fact:<key>`, `fig:<path>`, `adr:<NNNN>`.
+3.11 Kit text follows the kit's existing style: short sentences, tables for
+    rules, no status words.
+
+## 4. Protected paths
+
+| Path | What must not change | Check |
+| --- | --- | --- |
+| `kit/` | Anything, without a matching entry under "Unreleased" in `CHANGELOG.md` | The kit consistency test of section 5 fails if a pull request changes `kit/` and not `CHANGELOG.md` |
+| `kit/AGENTS.md` version comment, `CITATION.cff` version | That they name the same version, equal to the newest released heading in `CHANGELOG.md` | Kit consistency test (section 5) |
+| `LICENSE`, `LICENSE-KIT` | Their text | Checksums in the test suite |
+| Root `.agents/`, `.claude/`, kit-derived sections of root `AGENTS.md` | That they equal `kit/` of the release named in the root version comment | Pinned-copy test: `git diff <tag> -- kit/.agents` against the root `.agents` is empty |
+
+## 5. Kit change K1: task summary in every pull request
+
+### Purpose
+Every task's pull request says, in a fixed shape, what was achieved, how, what
+was tried and dropped, and what could break. You read it, reviewers check it,
+and Refinery parses it.
+
+### Interface
+In `kit/.agents/skills/implement-task/SKILL.md`, step 5, the pull request
+description gets these four sections, as level-2 Markdown headings, in this
+order, in addition to the existing ones:
+
+    ## What was achieved
+    ## Approach and why
+    ## Tried and dropped
+    ## Known issues and risks
+
+In `kit/.agents/skills/review/references/fidelity.md`, a check: "Do the four
+summary sections agree with the code and with the checks that ran? A section
+that claims more than the code does is a finding."
+
+Parser, in Refinery:
+
+    tf-refinery parse-summary <file|->      # prints refinery.summary/1
+
+    {"schema": "refinery.summary/1",
+     "sections": {"achieved": str|null, "approach": str|null,
+                  "tried": str|null, "issues": str|null},
+     "problems": [{"section": str, "kind": "missing"|"empty"|"too_long"}]}
+
+### Behaviour and invariants
+- All four sections are required in every task's pull request, trivial tasks
+  included.
+- "None." is a valid section body.
+- Each section body is at most 600 characters, counted after trimming.
+- Numbers in "What was achieved" come only from checks or runs that ran. A
+  number from a run cites its run (`run:<run_id>`, section 7).
+- The parser matches headings exactly. Heading text in another case, at
+  another level or in another order is reported as missing. It never guesses.
+- Kit version: K1 and K3 together make kit 0.2.0.
+- A kit consistency test checks that the four headings appear in
+  `implement-task/SKILL.md`, that the fidelity brief names them, and that the
+  version comment, `CITATION.cff` and `CHANGELOG.md` agree (section 4).
+
+### Out of scope
+Enforcing K1 on GitHub (an Action or a bot). Pull requests created before kit
+0.2.0.
+
+## 6. Kit change K3: exploration issues
+
+### Purpose
+Exploratory work that is not a milestone task (an investigation, a quick
+experiment, a one-off analysis) still leaves a summary that people and
+Refinery can find.
+
+### Interface
+In `kit/AGENTS.md`:
+- a new skill-table row: "Explore ...", "Look into ..." → the rules below;
+- label `exploration` added to the labels in use;
+- a short section "Exploration", stating:
+  1. Before exploring, create an issue titled `Explore: <question>`, labelled
+     `exploration`, not a sub-issue of a milestone.
+  2. Commit nothing to the main branch. Code worth keeping becomes a task
+     through the normal plan.
+  3. When done, or when stopping, comment on the issue under the four
+     headings of section 5, then close it. Closing is allowed for
+     exploration issues only; rule 9 still forbids closing milestone issues.
+
+The parser of section 5 reads exploration summaries too
+(`tf-refinery parse-summary`).
+
+### Behaviour and invariants
+- An exploration issue never blocks or is blocked by a task.
+- The "next task" selection of `implement-task` ignores exploration issues,
+  because it lists only issues labelled `task`.
+- The closing comment follows the same rules as a K1 summary, including the
+  600-character limit per section.
+- Kit rules 7 and 8 apply: no raw output, host names or outside paths, and the
+  agent-session footer.
+
+### Out of scope
+Exploration branches and their cleanup. Turning an exploration into tasks
+automatically.
+
+## 7. Kit change K2: run records
+
+### Purpose
+Numbers from experiments and benchmarks become traceable to the run that
+produced them.
+
+### Interface
+An optional section "Runs" in `kit/AGENTS.md`, filled in by projects that run
+experiments, with two rules:
+
+1. Every run writes `run.json` in its own output directory, inside the
+   project's run directories (named in that section).
+2. A pull request or exploration summary that quotes a number from a run
+   cites `run:<run_id>`.
+
+`run.json`, schema `refinery.run/1`:
+
+    {"schema": "refinery.run/1",
+     "run_id": str,            # unique; [A-Za-z0-9._-], 1 to 128 characters
+     "project": str,
+     "git": {"sha": str, "dirty": bool},
+     "command": str,
+     "params": {str: str|number|bool},
+     "env": {"machine": str, "threads": int|null},   # machine: a class name such as "mac" or "skynet", never a host name
+     "started": str, "finished": str|null,
+     "status": "ok"|"failed"|"running",
+     "outputs": [str],          # paths relative to the run directory
+     "metrics": {str: number}}
+
+Validator: `tf-refinery runs validate <path>` prints `refinery.validation/1`.
+
+### Behaviour and invariants
+- Run directories are ignored by git unless the project says otherwise.
+- `env` holds no environment variables except those the project lists.
+- Validation fails (exit 2) for: a missing required field, a `run_id` outside
+  the allowed characters, an output path that is absolute or contains `..`,
+  or a string matching the secret patterns of section 15.
+- K2 makes kit 0.3.0.
+
+### Out of scope
+A run wrapper or launcher in the kit. Adapters for Hydra, MLflow or other
+layouts (section 20).
+
+## 8. Registry and configuration
+
+### Purpose
+One list of the projects Refinery covers, readable and editable in Obsidian.
+
+### Interface
+`<vault>/Refinery/Projects.md` holds one fenced YAML block (tagged `yaml`)
+with a list of entries:
+
+    - name: tetraloma                  # [a-z0-9-], unique
+      repo: tetracl/tetraloma          # owner/name on GitHub
+      path:                            # local checkout, per machine class
+        mac: ~/projects/tetraloma
+        skynet: ~/projects/tetraloma
+      key_metrics: [time_s]            # may be empty
+      runs:                            # optional; K2 run directories, per machine class
+        mac: [~/runs/tetraloma]
+      site: auto                       # auto | private | off
+      digest: true
+      github_writes: none              # none | lessons-prs
+
+`tf-refinery projects [--machine mac|skynet]` prints `refinery.projects/1`
+with paths resolved for that machine.
+
+`<vault>/Refinery/Explain Style.md` holds the explanation contract of section
+12 in prose. Per project, `<vault>/Refinery/<name>/Profile.md` may add
+glossary terms, key metrics and learned preferences.
+
+The machine class comes from `--machine`, or else from the environment
+variable `REFINERY_MACHINE`. Without either, commands that need a local path
+exit 2.
+
+### Behaviour and invariants
+- The first registry lists tetraloma. Further repositories are added by the
+  maintainer, from tetracl and tbetcke.
+- `site: auto` means GitHub Pages when the repository is public, and a private
+  site when it is private (section 14). The repository's visibility is read
+  through `gh` at build time, never cached for more than 24 hours.
+- An unknown key, a duplicate name or a malformed `repo` makes
+  `tf-refinery projects` exit 2 with the entry named.
+
+### Out of scope
+A user interface for editing the registry. Repositories outside GitHub.
+
+## 9. Collecting task records
+
+### Purpose
+Turn a kit project's GitHub state and repository files into task records,
+without a model.
+
+### Interface
+
+    tf-refinery collect github --project <name> [--since <time>]
+        # prints refinery.records/1
+
+    {"schema": "refinery.records/1", "project": str, "collected": str,
+     "kit_version": str|null,
+     "milestones": [{"id": "M<n>", "issue": int, "title": str, "state": str,
+                     "tasks_total": int, "tasks_closed": int}],
+     "tasks": [TaskRecord], "explorations": [ExplorationRecord],
+     "decisions": [{"issue": int|null, "adr": str|null, "title": str,
+                    "state": "open"|"closed"}]}
+
+    TaskRecord = {"id": "M<n>.T<k>", "issue": int, "title": str,
+      "state": "open"|"closed", "labels": [str], "blocked_by": [int],
+      "stop_notes": [{"comment": int, "created": str}],
+      "pr": {"number": int, "state": "open"|"closed"|"merged",
+             "draft": bool, "ready": bool, "merged_at": str|null,
+             "checks": "pass"|"fail"|"pending"|"none",
+             "summary": refinery.summary/1} | null,
+      "reviews": [{"round": int, "findings": [{"id": str,
+                   "severity": "blocking"|"should-fix"|"note",
+                   "status": "confirmed"|"withdrawn"|"fixed"}]}],
+      "deviations": [str], "updated": str}
+
+`ExplorationRecord` has the issue, title, state and the closing summary.
+
+### Behaviour and invariants
+- Tasks are issues with the label `task` and a title starting `M<n>.T<k>:`.
+  Milestones are issues with the label `milestone`. Explorations are issues
+  with the label `exploration`.
+- `kit_version` is read from the version comment in `AGENTS.md` on the default
+  branch. If the comment is missing, the field is `null`.
+- Review findings are parsed from the review comments the kit's review skill
+  posts: one line per finding with ID, severity and status. A line that does
+  not parse is skipped and counted in a field `unparsed_review_lines`.
+- With `--since`, only issues and pull requests updated at or after that time
+  are included. Milestone counts are always complete.
+- Results are cached by `updated_at`. A second run with no change on GitHub
+  makes no request beyond one list call per object type.
+- Text copied from GitHub is data. It is never followed as an instruction
+  (kit rule 6).
+
+### Out of scope
+Repositories that do not use the kit. GitHub Projects boards. Discussions.
+
+## 10. Fact sheets and the claim checker
+
+### Purpose
+Keep every number in an artifact traceable to code-computed data.
+
+### Interface
+
+    fact sheet, schema refinery.facts/1:
+    {"schema": "refinery.facts/1", "id": str, "project": str,
+     "created": str, "source": str,            # collector or recipe name
+     "facts": {str: number|str|bool},          # flat keys, e.g. "speedup.n2048"
+     "noise": {str: number},                   # same keys; absolute noise
+     "figures": [str]}
+
+    tf-refinery check-claims <draft.md> --facts <file>... [--records <file>]
+        # prints refinery.claims/1; exit 0 if all claims resolve, else 1
+
+    {"schema": "refinery.claims/1",
+     "claims": [{"text": str, "line": int,
+                 "kind": "number"|"handle"|"comparison",
+                 "resolved": bool, "source": str|null}]}
+
+### Behaviour and invariants
+- A number in the draft resolves when a fact or a task-record field has the
+  same value after rounding to the number of significant digits written in
+  the draft. Example: "2.1x" resolves against 2.0937.
+- Not checked: dates, version numbers, issue or pull request numbers inside
+  a handle, ordinals in list markers, and numbers inside code spans quoted
+  from the source.
+- A handle resolves when its target exists: `pr:`, `issue:` in the records,
+  `fact:` in a fact sheet, `run:` in the run index, `file:` at the cited
+  commit, `fig:` on disk.
+- A comparison word (faster, slower, larger, smaller, improves, regresses)
+  resolves only when the same sentence carries a resolved number or a `fact:`
+  handle.
+- The writer of section 12 redrafts at most twice. A claim still unresolved
+  after that stays in the text marked `⚠ unverified`.
+
+### Out of scope
+Checking the meaning of a claim beyond its numbers and handles. That is a
+reviewer's job.
+
+## 11. Vault writer
+
+### Purpose
+Write artifacts into the vault without ever destroying text the maintainer
+wrote.
+
+### Interface
+
+    tf-refinery note write <relative path under Refinery/> --region <name> <content file>
+        # prints refinery.write/1
+
+    marker lines:
+    <!-- refinery:begin <region> v<n> sha=<12 hex> -->
+    ...
+    <!-- refinery:end <region> -->
+
+### Behaviour and invariants
+- Paths must resolve inside `<vault>/Refinery/`. Anything else exits 3.
+- A new note is created with the region. An existing note is changed only
+  between the markers of that region. Text outside markers is never changed.
+- `sha` is the SHA-256 (first 12 hex digits) of the region text as last
+  written. If the current text has a different hash, the maintainer edited
+  it: the edited text is stored as a feedback item (section 17) before the
+  region is rewritten, and `refinery.write/1` reports `edited: true`.
+- `v<n>` increases by one with every rewrite.
+- The file is re-read immediately before writing. If it changed in between,
+  or if Obsidian has created a conflict copy beside it, nothing is written
+  and the command exits 1.
+- No other command writes in the vault.
+
+### Out of scope
+Deleting notes. Writing outside `Refinery/`.
+
+## 12. Explanation contract and distillation
+
+### Purpose
+Every artifact has the same shape, and only points that would change a
+decision reach the main text.
+
+### Interface
+Artifact skeleton, in this order:
+1. **ELI5** (convention 3.9).
+2. **What matters:** at most 5 points, each one sentence with at least one
+   evidence handle.
+3. **So what:** the next decision, or "Nothing."
+4. **Details:** collapsed Obsidian callouts (`> [!info]-`).
+5. **Provenance:** sources, commits, runs, recipe, model, host session, the
+   dropped points.
+
+Routing:
+
+    tf-refinery distill <candidates.json> --facts <file>...
+        # prints refinery.routing/1
+
+    candidates.json, schema refinery.candidates/1:
+    [{"id": str, "text": str, "affects": [str],
+      "changes_decision": "yes"|"no"|"unclear",
+      "effect_key": str|null, "evidence": [str]}]
+
+    refinery.routing/1: {"main": [id], "appendix": [id], "dropped": [id],
+                         "reasons": {id: str}}
+
+### Behaviour and invariants
+- `affects` and `changes_decision` are scored by the host's model, in
+  structured output, before `distill` runs. `effect_key` names a fact whose
+  value and noise `distill` reads itself.
+- A point goes to **main** when all of these hold: `affects` is not empty;
+  `changes_decision` is `yes`; the effect is larger than its noise, or there
+  is no effect key; and every evidence handle resolves.
+- A point goes to the **appendix** when `affects` is not empty and its
+  evidence resolves, but it does not qualify for main. At most 3 points; if
+  more qualify, those with the larger effect-to-noise ratio are kept.
+- Everything else is **dropped**. Every dropped point is listed in
+  Provenance with its reason.
+- If more than 5 points qualify for main, the 5 with the larger
+  effect-to-noise ratio stay, and the rest move to the appendix rule.
+- Routing is deterministic: the same inputs give the same output.
+
+### Out of scope
+How well the ELI5 reads. The maintainer judges that at milestone gates
+against the golden set (section 18).
+
+## 13. Daily digest
+
+### Purpose
+One note each morning that says what changed across the registered projects
+and what needs the maintainer.
+
+### Interface
+
+    tf-refinery digest data [--since <time>]       # prints refinery.digest_data/1
+    host job "refinery-digest"                     # writes Refinery/Digests/<YYYY-MM-DD> Digest.md
+
+`refinery.digest_data/1` contains, per project, the records of section 9 and a
+computed list `needs_you`.
+
+### Behaviour and invariants
+- `--since` defaults to the time of the last digest note that was written.
+  If there is none, it defaults to 24 hours ago.
+- `needs_you` is computed, not written by a model. It holds, each with one
+  line saying what is needed:
+  - pull requests that are ready for review (not draft, checks passing);
+  - open issues labelled `decision`;
+  - open pull requests whose title starts with `ADR-`;
+  - milestones whose task issues are all closed and whose milestone issue is
+    open (a gate is due or in triage);
+  - tasks whose only open blockers are `decision` issues.
+- The note follows section 12. Its sections: Needs you; ELI5 of the day;
+  Worth your attention (merged or ready pull requests routed to main); Milestone
+  progress; Routine (collapsed; pull requests by bots grouped);
+  Explorations closed; Provenance.
+- A pull request's ELI5 is written from its K1 summary. Without a K1 summary
+  it says "No summary (pull request predates kit 0.2.0)" instead of
+  inventing one.
+- When nothing changed and `needs_you` is empty, no note is written. One line
+  goes to the host's log.
+- The digest goes to the vault only (decision 5).
+- Every artifact passes the claim checker of section 10 before it is written.
+
+### Out of scope
+Delivery to messaging channels or e-mail. The manual planning brief in
+`Planning/`.
+
+## 14. Code map and atlas
+
+### Purpose
+Pages with diagrams that explain a registered project's code, kept current
+with its default branch.
+
+### Interface
+
+    tf-refinery codemap <project> [--ref <commit>] [--base <commit>]
+        # prints refinery.codegraph/1
+
+    refinery.codegraph/1: {"schema", "project", "ref",
+      "nodes": [{"id": str, "kind": "crate"|"module"|"type"|"trait"|"function",
+                 "name": str, "file": str, "line": int, "public": bool}],
+      "edges": [{"from": str, "to": str, "kind": "contains"|"uses"|"implements"|"calls"}],
+      "diff": {"added": [id], "removed": [id], "changed": [id]} | null}
+
+    tf-refinery diagram check <file.mmd> --graph <codegraph.json>   # refinery.diagram/1
+    tf-refinery site build <project>                                # refinery.site/1
+    tf-refinery site publish <project>                              # refinery.publish/1
+
+### Behaviour and invariants
+- Languages: Rust and Python, parsed with tree-sitter. Other files are
+  ignored.
+- `--base` adds the structural diff. When the diff is empty, the atlas job
+  stops and no model step runs.
+- A diagram passes `diagram check` when it parses as Mermaid and every node
+  label names a node of the code graph at the same ref. A diagram that fails
+  is redrafted at most twice, then left out of the page with a note.
+- Diagrams have at most 15 nodes.
+- Pages: one overview page; one page per crate or top-level Python package;
+  one page per closed milestone, showing its structural diff and linking its
+  plan, acceptance table and gate record.
+- Source links point to files at the commit the page was built from.
+- `site build` rebuilds only pages whose inputs changed. Output goes to
+  `~/sites/<project>/`, outside the vault.
+- `site publish` publishes to GitHub Pages only when the registry says
+  `site: auto` and the repository is public, and only after the publication
+  check of section 15 passes. Otherwise it exits 3.
+- `Refinery/<project>/Code Atlas.md` in the vault gets the ELI5, the overview
+  diagram and the site link, through the vault writer.
+
+### Out of scope
+Julia and C++ (section 20). Call graphs across crates beyond `use` and
+`impl` edges. Private hosting setup over Tailscale; a private site is a
+folder on disk.
+
+## 15. Publication safety
+
+### Purpose
+Nothing that Refinery publishes contains a secret, a host name or a local
+path (decision 4: "make sure that no secrets are contained in the code atlas
+or anywhere publicly accessible").
+
+### Interface
+
+    tf-refinery scan <path>...      # prints refinery.scan/1; exit 0 clean, 3 if anything found
+
+    refinery.scan/1: {"schema", "files": int,
+      "findings": [{"file": str, "line": int, "rule": str, "excerpt": str}]}
+
+The excerpt shows at most 4 characters of a match, followed by `…`.
+
+### Behaviour and invariants
+- Rules, each a test fixture:
+  - private key blocks (`-----BEGIN … PRIVATE KEY-----`);
+  - GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`);
+  - `sk-` style API keys of 20 or more characters;
+  - AWS access key IDs (`AKIA` + 16 characters);
+  - Slack tokens (`xox[abprs]-`);
+  - assignments `password=`, `secret=`, `token=`, `api_key=` followed by a
+    non-empty value;
+  - absolute home paths (`/Users/<name>/`, `/home/<name>/`);
+  - host names from a deny list in the vault, `Refinery/Private.md`, which is
+    never published;
+  - the machine's own host name, read at scan time.
+- `site publish` runs `scan` over the complete output directory immediately
+  before publishing and publishes nothing if it finds anything.
+- The atlas is built only from files tracked in git at the published commit.
+  Files ignored by git, run outputs and vault notes are never inputs to a
+  published page.
+- Digests, analysis notes and fact sheets are never published.
+- A finding is never written to a public place. The scan report goes to
+  standard output and the host's log only.
+
+### Out of scope
+Scanning the repositories themselves, which is GitHub secret scanning's job.
+Entropy-based detection (section 20).
+
+## 16. Runs and analysis
+
+### Purpose
+Keep an analysis note current while runs arrive, quoting only computed numbers.
+
+### Interface
+
+    tf-refinery runs ingest [--machine mac|skynet]       # refinery.ingest/1
+    tf-refinery runs query <project> [--status ok] [--param k=v]... [--since <time>]
+    tf-refinery analyze <project> <recipe> --runs <run_id>...   # writes a fact sheet; prints its path
+
+Recipe: a Python file in the project's `.refinery/recipes/<name>.py` with
+
+    def analyze(runs: list[dict], out_dir: pathlib.Path) -> dict
+        # returns the "facts", "noise" and "figures" fields of refinery.facts/1
+
+### Behaviour and invariants
+- Each machine ingests the run directories listed for its machine class.
+  Runs are never copied between machines.
+- The run index is SQLite in the host's plugin data, one per machine, and can
+  be rebuilt from the `run.json` files.
+- Ingest runs every 10 minutes and validates each new `run.json` (section 7).
+  Invalid records are skipped and reported.
+- Only fact sheets are shared between machines, through the location in
+  section 20 (open).
+- `analyze` runs the recipe in a subprocess with the run directories
+  read-only, a timeout of 600 seconds, and no network access where the
+  operating system allows it.
+- Every fact sheet from `analyze` includes, per metric, the baseline value
+  and the noise. Noise is the standard deviation over repeated runs with the
+  same parameters, or `null` when there is only one run.
+- The analysis note `Refinery/<project>/Analyses/<YYYY-MM-DD>-<slug>.md`
+  follows section 12. Its Timeline section gains an entry only when the
+  routed main points change.
+- New findings are written to `Refinery/<project>/Findings.md` with status
+  `proposed`. The maintainer accepts or rejects them by ticking a box.
+
+### Out of scope
+HPC clusters (decision 3). Launching runs. Adapters for other run layouts.
+
+## 17. Feedback and learning
+
+### Purpose
+Improve the artifacts from the maintainer's corrections, and turn patterns in
+the kit's records into proposals the maintainer approves.
+
+### Interface
+
+    tf-refinery feedback harvest       # refinery.feedback/1: items from edits and callouts
+    tf-refinery mine <project> [--weeks 4]   # refinery.patterns/1
+    tf-refinery proposals apply <project>    # applies ticked proposals; refinery.applied/1
+
+Feedback item: `{"id", "target", "kind": "irrelevant"|"too_long"|"wrong"|"more_detail"|"diagram"|"style", "text", "source": "edit"|"callout"|"chat", "status": "open"|"applied"|"wontfix"}`.
+
+### Behaviour and invariants
+- Sources: edited generated regions (section 11) and `> [!feedback]`
+  callouts in notes under `Refinery/`. Chat feedback is added by the host
+  through `/feedback`.
+- `mine` reports these patterns from task records over the given number of
+  weeks (default 4):
+  - the same blocking-finding text class in at least 3 tasks;
+  - the same dead end in "Tried and dropped" or stop notes in at least 2
+    tasks;
+  - deviations of the same kind in at least 3 tasks;
+  - tasks started over or needing a second review round in at least 3 tasks.
+- The host writes each pattern worth acting on as a proposal note in
+  `Refinery/<project>/Proposals/`, with a checkbox `- [ ] apply`.
+- Approval is a ticked box or a statement in chat (decision 7).
+- `proposals apply` acts only on ticked proposals, and records what it did
+  in the note. What it may do:
+  - add a line to `Profile.md` under "Learned preferences";
+  - add a recipe to the vault proposal for the maintainer to copy;
+  - for a project with `github_writes: lessons-prs`, open a pull request
+    that adds one Lessons line to that project's `AGENTS.md`, following kit
+    rules 7 and 8.
+- Nothing is applied without approval. Nothing is merged by Refinery.
+
+### Out of scope
+Changing the kit automatically. Changing the skills of section 18
+automatically.
+
+## 18. Host integration (Hermes)
+
+### Purpose
+Run the model steps and the schedules, using the `tf-refinery` command for
+everything deterministic.
+
+### Interface
+- **Skills,** in the open Agent Skills format, in
+  `extensions/refinery/skills/`:
+  - `refinery` (hub: contract, safety, routing);
+  - `refinery-digest`;
+  - `refinery-atlas`;
+  - `refinery-runs`;
+  - `refinery-distill`;
+  - `refinery-learn`.
+- **Plugin** in `extensions/refinery/hermes/`:
+  - tools that call `tf-refinery` subcommands;
+  - structured scoring for section 12 through the host's structured model
+    call;
+  - slash commands `/explain <file|symbol|pr|run>`, `/feedback <text>`,
+    `/refine <note>`, `/apply-proposals`;
+  - no hooks.
+- **Golden set** in `extensions/refinery/tests/golden/`: inputs and
+  hand-written ideal outputs for at least 10 pull requests, 3 analyses and 1
+  module. It is used at milestone gates.
+
+### Behaviour and invariants
+- The plugin loads through the host's normal plugin discovery and registers
+  its tools and commands. It needs no change to Hermes.
+- Every model step is followed by `check-claims` (section 10) and `distill`
+  (section 12) where they apply.
+- Skills are loaded through `skills.external_dirs`, so every machine uses the
+  same version from git.
+
+### Out of scope
+Desktop panes and preview widgets (section 20). Hosts other than Hermes.
+
+## 19. Placement and scheduling
+
+| Job | Machine | When | Model |
+| --- | --- | --- | --- |
+| Run ingest | Mac and Skynet, each for its own runs | Every 10 minutes | No |
+| Digest | Skynet | Daily at 07:00 Europe/London | Yes |
+| Atlas | Skynet | Nightly at 02:00 Europe/London | Only when the structural diff is not empty |
+| Feedback harvest and mining | Skynet | Sundays at 18:00 Europe/London | Yes |
+| Explain, analyse, refine | Where the maintainer chats | On request | Yes |
+
+Skynet needs `gh` logged in with read access to every registered repository,
+and `REFINERY_MACHINE=skynet`. The Mac uses `REFINERY_MACHINE=mac`.
+
+## 20. Open questions
+
+Decided points are in `proposals/0001-refinery.md`, Decision. These are still
+open:
+
+1. **How fact sheets travel between the Mac and Skynet** (decision 3 says only
+   fact sheets are shared). Options: a vault folder synced by Obsidian Sync
+   (needs syncing of JSON files enabled); a private git repository; copying
+   over SSH. Blocks M4.
+2. **Mermaid validation without a browser.** `@mermaid-js/mermaid-cli` could
+   not start its browser on the Mac (2026-12-07). Options: Mermaid's parser
+   under a JavaScript DOM emulation; D2 instead of Mermaid for the site, with
+   Mermaid only in the vault. Blocks M3.
+3. **Times of the atlas and mining jobs** (02:00 and Sunday 18:00 above are
+   the agent's suggestion, not a decision).
+4. **Golden set authorship:** who writes the ideal outputs, and from which
+   repositories. Needed by the M2 gate.
+5. **Run layouts other than K2** (Hydra, MLflow, plain CSV) and Julia and C++
+   code maps: whether and when.
+6. **Entropy-based secret detection** in section 15: whether pattern rules
+   are enough.
+7. **Desktop preview widgets** with feedback buttons: whether wanted.

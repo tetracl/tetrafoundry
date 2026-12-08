@@ -1,0 +1,101 @@
+# tetrafoundry: roadmap
+
+Milestones in intended order. Their state is on GitHub, not in this file.
+
+## M1: Kit 0.2.0 (K1 and K3) and repository checks
+
+Depends on: none
+Design: 3, 4, 5, 6
+Acceptance:
+- The `quick`, `full` and `milestone` tiers in the root `AGENTS.md` are filled in, and `quick` and `full` exit 0 on the milestone's final commit.
+- The kit consistency test fails on a fixture change that edits a file under `kit/` without changing `CHANGELOG.md`, and passes when `CHANGELOG.md` gains an entry under "Unreleased".
+- The pinned-copy test fails when any file under the root `.agents/` differs from `kit/.agents/` at the tag named in the root version comment.
+- `kit/.agents/skills/implement-task/SKILL.md` names the four K1 headings of design section 5 in the stated order.
+- `kit/.agents/skills/review/references/fidelity.md` names all four K1 headings in its checks.
+- For each of the 8 fixture descriptions in the parser test set (complete; each of the four sections missing; a heading at level 3; "None." in every section; one section of 601 characters), `tf-refinery parse-summary` reports exactly the problems in that fixture's expected file.
+- `kit/AGENTS.md` lists the label `exploration` and has a section "Exploration" with the three rules of design section 6.
+- Copying `kit/` at the milestone's final commit into an empty git repository gives five links in `.claude/skills` that resolve, and a version comment naming 0.2.0.
+- `kit/AGENTS.md`, `CITATION.cff` and the newest version heading in `CHANGELOG.md` all name 0.2.0.
+- In the milestone check, one Claude Code run and one Antigravity run of `implement-task` on the fixture kit project each produce a pull request description for which `tf-refinery parse-summary` reports no problems.
+Out of scope: K2 (M5); tagging and the root kit update to 0.2.0, which follow the gate on the maintainer's instruction; GitHub Actions that enforce K1.
+Runs: headless Claude Code and Antigravity runs on a scratch fixture project, once, at the gate
+
+## M2: Refinery core: registry, records, claims, vault writer, routing
+
+Depends on: M1
+Design: 3, 8, 9, 10, 11, 12
+Acceptance:
+- `tf-refinery projects --machine mac` on the fixture registry prints the expected `refinery.projects/1`, with paths resolved for the Mac.
+- `tf-refinery projects` exits 2 for each fixture with a duplicate name, an unknown key or a malformed `repo`, and when no machine class is given.
+- `tf-refinery collect github` on the recorded `gh` fixtures for a kit project prints records equal to the expected `refinery.records/1`.
+- A second `collect github` with unchanged fixtures makes at most one list request per object type, counted by the fake `gh`.
+- Review comments in the fixture set that do not parse are skipped and counted in `unparsed_review_lines`, with the expected count.
+- `tf-refinery check-claims` on the fixture draft resolves exactly the claims marked resolved in its expected file; "2.1x" resolves against 2.0937 and "2.3x" does not.
+- `tf-refinery note write` exits 3 for a path outside `Refinery/`, and leaves the vault unchanged.
+- After `note write`, every byte of the note outside the region's markers equals the bytes before.
+- When a region's text no longer matches its stored hash, `note write` stores the edited text as a feedback item and reports `edited: true`.
+- When the note changed between reading and writing, or a conflict copy exists beside it, `note write` exits 1 and the note is unchanged.
+- `tf-refinery distill` on the routing fixtures gives exactly the expected main, appendix and dropped lists, with at most 5 main and at most 3 appendix points.
+- Two runs of `distill` on the same inputs print byte-identical output.
+Out of scope: model steps, skills and the plugin (M3); code maps (M4); runs (M5).
+Runs: none
+
+## M3: Daily digest
+
+Depends on: M2
+Design: 12, 13, 18, 19
+Acceptance:
+- `tf-refinery digest data` on the fixture set lists in `needs_you` exactly the expected items: ready pull requests, open `decision` issues, open `ADR-` pull requests, milestones with a due gate, and tasks blocked only by decisions.
+- `--since` defaults to the time of the newest digest note in the fixture vault, and to 24 hours before the fixture clock when there is none.
+- On the quiet fixture (no change, empty `needs_you`), the digest job writes no note.
+- A pull request without a K1 summary appears with the text "No summary (pull request predates kit 0.2.0)".
+- With recorded model outputs, the digest job writes a note whose sections appear in the order of design section 13 and whose claims all pass `check-claims`.
+- The plugin loads through Hermes plugin discovery in a temporary `HERMES_HOME` and registers its tools and the commands `/explain`, `/feedback`, `/refine` and `/apply-proposals`.
+- The golden set holds at least 10 pull requests with ideal digest entries.
+Out of scope: delivery outside Obsidian; the atlas (M4); learning (M6).
+Runs: one digest for tetraloma on Skynet, once, at the gate, for the maintainer's review against the golden set
+
+## M4: Code atlas and publication safety
+
+Depends on: M2
+Design: 14, 15, 18
+Acceptance:
+- `tf-refinery codemap` on the fixture Rust workspace and the fixture Python package prints the expected nodes and edges.
+- With `--base`, `codemap` reports exactly the added, removed and changed nodes of the fixture diff, and an empty diff for two equal commits.
+- `tf-refinery diagram check` rejects a fixture diagram that names a node absent from the code graph, and one with more than 15 nodes.
+- `diagram check` accepts each valid fixture diagram.
+- `tf-refinery scan` finds every one of the fixture secrets (one per rule of design section 15) and exits 3, with no excerpt longer than 4 characters before the ellipsis.
+- `tf-refinery scan` exits 0 on the clean fixture site.
+- `tf-refinery site publish` exits 3 and publishes nothing for a private fixture repository, for `site: private`, and for a site containing a fixture secret.
+- After a change to one fixture module, `site build` rewrites only the pages whose inputs changed.
+- Every source link in the built fixture site points to a file at the build commit.
+Out of scope: Julia and C++; private hosting over Tailscale; runs (M5).
+Runs: the atlas of tetraloma at one pinned commit, built and scanned on Skynet, once, at the gate; publication only on the maintainer's instruction
+
+## M5: Kit 0.3.0 (K2) and run analysis
+
+Depends on: M2
+Design: 7, 10, 12, 16
+Acceptance:
+- `kit/AGENTS.md` has the optional section "Runs" with the two rules of design section 7, and names 0.3.0 in its version comment, as do `CITATION.cff` and `CHANGELOG.md`.
+- `tf-refinery runs validate` accepts every valid fixture `run.json` and exits 2 for each invalid fixture (missing field, bad `run_id`, absolute or `..` output path, secret pattern).
+- `tf-refinery runs ingest --machine mac` indexes exactly the valid runs in the fixture run directories for the Mac, and reports the invalid ones.
+- A second ingest with no new `run.json` adds no rows.
+- `tf-refinery analyze` with the example recipe writes a fact sheet equal to the expected one, including baseline and noise for every metric.
+- `analyze` stops a recipe that runs longer than 600 seconds and exits 1.
+- The analysis note's Timeline gains an entry when the routed main points change, and no entry otherwise, on the fixture sequence of three ingests.
+Out of scope: HPC; run launchers; adapters for other run layouts; how fact sheets travel between machines (design section 20, question 1).
+Runs: one real sweep from a registered project on the Mac or Skynet, once, at the gate
+
+## M6: Feedback and learning
+
+Depends on: M3
+Design: 11, 17
+Acceptance:
+- `tf-refinery feedback harvest` on the fixture vault returns exactly the expected items from edited regions and `[!feedback]` callouts.
+- `tf-refinery mine` on the fixture records reports exactly the expected patterns, with the thresholds of design section 17.
+- `tf-refinery proposals apply` changes nothing for a proposal whose box is not ticked.
+- For a ticked preference proposal, `proposals apply` adds exactly one line under "Learned preferences" in the fixture `Profile.md`.
+- For a project with `github_writes: none`, `proposals apply` opens no pull request; for `lessons-prs`, the fake `gh` receives exactly one pull request that adds one Lessons line and ends with the agent-session footer.
+Out of scope: automatic changes to the kit or to Refinery's skills; delivery outside Obsidian.
+Runs: one weekly mining run on Skynet over tetraloma's records, once, at the gate
