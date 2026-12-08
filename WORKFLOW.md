@@ -238,6 +238,7 @@ This repository:
 | File | Purpose |
 | --- | --- |
 | `kit/` | What a project receives (below) |
+| `AGENTS.md`, `CLAUDE.md`, `.agents/`, `.claude/`, `docs/adr/` | This repository's own copy of the kit, pinned to a release: tetrafoundry is developed with its own workflow |
 | `WORKFLOW.md` | This file |
 | `CHANGELOG.md` | What changed in each kit version |
 | `proposals/` | Proposed extensions and larger changes, discussed before they are built |
