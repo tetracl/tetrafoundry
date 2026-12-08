@@ -130,9 +130,9 @@ stated reason.
 
 | Tier | Command |
 | --- | --- |
-| quick | Not set yet: the first task of M1 proposes it |
-| full | Not set yet: the first task of M1 proposes it |
-| milestone | Not set yet: the first task of M1 proposes it |
+| quick | `uv run ruff check . && uv run ruff format --check . && uv run pytest -q -m "not milestone"` |
+| full | `uv run ruff check . && uv run ruff format --check . && uv run pytest -v -m "not milestone"` |
+| milestone | `uv run ruff check . && uv run ruff format --check . && uv run pytest -v` |
 
 If a tier is not filled in, stop and ask. Do not invent the checks.
 
