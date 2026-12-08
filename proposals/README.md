@@ -15,4 +15,4 @@ accepted or not, so that the reasoning is kept.
 
 | No. | Title | Status |
 | --- | --- | --- |
-| [0001](0001-refinery.md) | Refinery: evidence-backed explanations of code, runs and agent work | Draft |
+| [0001](0001-refinery.md) | Refinery: evidence-backed explanations of code, runs and agent work | Accepted, 2026-12-08 |
