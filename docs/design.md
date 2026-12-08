@@ -228,8 +228,8 @@ Validator: `tf-refinery runs validate <path>` prints `refinery.validation/1`.
 - K2 makes kit 0.3.0.
 
 ### Out of scope
-A run wrapper or launcher in the kit. Adapters for Hydra, MLflow or other
-layouts (section 20).
+A run wrapper or launcher in the kit. Other run layouts are read by adapters
+(section 21).
 
 ## 8. Registry and configuration
 
@@ -510,7 +510,7 @@ with its default branch.
         # prints refinery.codegraph/1
 
     refinery.codegraph/1: {"schema", "project", "ref",
-      "nodes": [{"id": str, "kind": "crate"|"module"|"type"|"trait"|"function",
+      "nodes": [{"id": str, "kind": "package"|"module"|"type"|"interface"|"function",
                  "name": str, "file": str, "line": int, "public": bool}],
       "edges": [{"from": str, "to": str, "kind": "contains"|"uses"|"implements"|"calls"}],
       "diff": {"added": [id], "removed": [id], "changed": [id]} | null}
@@ -527,8 +527,22 @@ with its default branch.
     tf-refinery site publish <project>                              # refinery.publish/1
 
 ### Behaviour and invariants
-- Languages: Rust and Python, parsed with tree-sitter. Other files are
+- One extractor per language, each parsing with tree-sitter and mapping the
+  language's constructs onto the five node kinds and four edge kinds above.
+  No extractor adds a kind. Files in languages without an extractor are
   ignored.
+
+  | Language | package | module | type | interface | function | `uses` | `implements` |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | Rust | crate | `mod` | `struct`, `enum` | `trait` | `fn` | `use` | `impl Trait for Type` |
+  | Python | top-level package | module file | `class` | class deriving from `Protocol` or `ABC` | `def` | `import` | subclassing |
+  | C, C++ | top-level source directory | `namespace` (C: file) | `struct`, `class` | class with only pure virtual methods | function | `#include` | public inheritance |
+  | Julia | package (`Project.toml`) | `module` | `struct` | `abstract type` | `function` | `using`, `import` | `<:` |
+  | Fortran | top-level source directory | `module` | derived type | `abstract interface` | `subroutine`, `function` | `use` | `extends` |
+
+- Rust and Python come first (M4); C, C++, Julia and Fortran follow (M8).
+  Adding a language means one extractor and its fixtures, and no change to
+  the code graph schema.
 - `--base` adds the structural diff. When the diff is empty, the atlas job
   stops and no model step runs.
 - Diagrams on the site are D2, rendered to SVG by the `d2` program. The
@@ -539,7 +553,7 @@ with its default branch.
   nodes they contain, or when the spec has more than 15 nodes. A spec that
   fails is redrafted at most twice, then left out of the page with a note.
 - Rendering is deterministic: the same spec and graph give the same D2 text.
-- Pages: one overview page; one page per crate or top-level Python package;
+- Pages: one overview page; one page per package;
   one page per closed milestone, showing its structural diff and linking its
   plan, acceptance table and gate record.
 - Source links point to files at the commit the page was built from.
@@ -553,8 +567,8 @@ with its default branch.
   the vault writer.
 
 ### Out of scope
-Languages other than Rust and Python (section 20). Call graphs across crates beyond `use` and
-`impl` edges. Private hosting setup over Tailscale; a private site is a
+Languages without an extractor in the table above. Call graphs beyond the
+`uses` and `implements` edges. Private hosting setup over Tailscale; a private site is a
 folder on disk.
 
 ## 15. Publication safety
@@ -630,13 +644,20 @@ Keep an analysis note current while runs arrive, quoting only computed numbers.
     tf-refinery runs query <project> [--status ok] [--param k=v]... [--since <time>]
     tf-refinery analyze <project> <recipe> --runs <run_id>...   # writes a fact sheet; prints its path
 
-Recipe: a Python file in the project's `.refinery/recipes/<name>.py` with
+Recipe: an executable file in any language, `.refinery/recipes/<name>`, in
+the project. A file ending in `.py` is run with the Python that runs
+`tf-refinery`; any other file must be executable.
 
-    def analyze(runs: list[dict], out_dir: pathlib.Path) -> dict
-        # returns the "facts", "noise" and "figures" fields of refinery.facts/1
+    standard input, schema refinery.recipe_input/1:
+    {"schema": "refinery.recipe_input/1", "project": str,
+     "runs": [refinery.run/1], "out_dir": str}
+
+    standard output: {"facts": {...}, "noise": {...}, "figures": [str]}
+        # the fields of refinery.facts/1; figures are paths inside out_dir
 
 ### Behaviour and invariants
-- Each machine ingests the run directories listed for its machine name.
+- Each machine ingests the run directories listed for its machine name, in
+  K2 format or through the adapters of section 21.
   Runs are never copied between machines.
 - The run index is SQLite in the host's plugin data, one per machine, and can
   be rebuilt from the `run.json` files.
@@ -650,6 +671,9 @@ Recipe: a Python file in the project's `.refinery/recipes/<name>.py` with
   sheets are shared, and how (a synced folder, a git repository, a copy job),
   is the user's choice, made by pointing `facts_dir` and `facts_read` at the
   shared place.
+- A recipe that exits with a non-zero status, or prints output that is not
+  valid against the fields above, makes `analyze` exit 1. Nothing is written.
+- An example recipe in Python ships in `extensions/refinery/recipes/examples/`.
 - `analyze` runs the recipe in a subprocess with the run directories
   read-only, a timeout of 600 seconds, and no network access where the
   operating system allows it.
@@ -663,8 +687,7 @@ Recipe: a Python file in the project's `.refinery/recipes/<name>.py` with
   `proposed`. The maintainer accepts or rejects them by ticking a box.
 
 ### Out of scope
-Launching runs. Moving data between machines. Run layouts other than K2
-(section 20).
+Launching runs. Moving data between machines.
 
 ## 17. Feedback and learning
 
@@ -729,9 +752,10 @@ everything deterministic.
   - slash commands `/explain <file|symbol|pr|run>`, `/feedback <text>`,
     `/refine <note>`, `/apply-proposals`;
   - no hooks.
-- **Golden set** in `extensions/refinery/tests/golden/`: inputs and
-  hand-written ideal outputs for at least 10 pull requests, 3 analyses and 1
-  module. It is used at milestone gates.
+- **Golden set** in `extensions/refinery/tests/golden/`: inputs and ideal
+  outputs for at least 10 pull requests, 3 analyses and 1 module. It is used
+  at milestone gates, and whenever a skill or a prompt changes, to check that
+  explanation quality has not fallen.
 
 ### Behaviour and invariants
 - The plugin loads through the host's normal plugin discovery and registers
@@ -740,6 +764,12 @@ everything deterministic.
   (section 12) where they apply.
 - Skills are loaded through `skills.external_dirs`, so every machine uses the
   same version from git.
+- Golden-set entries come from real pull requests, analyses and code in the
+  projects the maintainer names. An agent drafts each ideal output. The
+  maintainer edits it, and the edited version is the reference: it records
+  what "good" means for the audience. Each entry has a field `approved`,
+  which only the maintainer sets to `true`. Entries that are not approved
+  are not used.
 
 ### Out of scope
 Desktop panes and preview widgets: not planned. Hosts other than Hermes.
@@ -808,10 +838,51 @@ for redundancy.
 
 ## 20. Open questions
 
-Decided points are in `proposals/0001-refinery.md`, Decision, and in the
-maintainer's review of this design. These are still open:
+None at present. Decided points are in `proposals/0001-refinery.md`,
+Decision, and in the maintainer's review of this design. New questions are
+added here through an ADR.
 
-1. **Golden set authorship:** who writes the ideal outputs, and from which
-   repositories. Needed by the M3 gate.
-2. **Run layouts other than K2, and languages for the code map beyond Rust
-   and Python:** which, and in which milestone.
+## 21. Run adapters
+
+### Purpose
+Read run results that projects already produce, so that a project gets run
+analysis without writing K2 records.
+
+### Interface
+Each adapter turns one layout into records of schema `refinery.run/1` in
+memory. A project selects adapters in `.refinery/runs.yaml`:
+
+    adapters:
+      - kind: criterion            # Rust benchmarks
+        dir: target/criterion
+      - kind: pytest-benchmark     # Python benchmarks
+        dir: .benchmarks
+      - kind: generic              # any folder layout
+        runs: "results/*/"         # glob, relative to a run directory
+        params_from: "n={n}_p={precision}"   # folder-name pattern, or
+        # params_file: params.json
+        metrics_file: metrics.csv  # CSV with a header row, or a JSON object
+        metrics: [rel_error, time_s]
+
+    tf-refinery runs adapters <project>   # prints the records the adapters produce
+
+| Adapter | Reads | `run_id` | metrics |
+| --- | --- | --- | --- |
+| `criterion` | `<bench>/new/estimates.json` and `benchmark.json` | `criterion:<bench id>:<git sha>` | mean, median and standard deviation in seconds |
+| `pytest-benchmark` | the JSON files of `--benchmark-autosave` | `pytest-benchmark:<file stem>:<test name>` | mean, median, standard deviation and minimum in seconds |
+| `generic` | the files named in its entry | `generic:<folder path relative to the run directory>` | the listed columns or keys |
+
+### Behaviour and invariants
+- Adapters only read. They never write into the project or its run
+  directories.
+- A record from an adapter passes the same validation as a `run.json`
+  (section 7). Invalid records are skipped and reported.
+- An unknown `kind`, a missing required key or a pattern that matches
+  nothing makes `tf-refinery runs adapters` exit 2, naming the entry.
+- `git.sha` comes from the adapter's own metadata where the layout records
+  it, and is `null` otherwise. Runs without a commit cannot back a claim in
+  a pull request summary.
+
+### Out of scope
+Hydra and MLflow adapters: added through an ADR when a registered project
+uses them. Layouts on remote machines; each machine ingests its own.

@@ -55,7 +55,7 @@ Acceptance:
 - A pull request without a K1 summary appears with the text "No summary (pull request predates kit 0.2.0)".
 - With recorded model outputs, the digest job writes a note whose sections appear in the order of design section 13 and whose claims all pass `check-claims`.
 - The plugin loads through Hermes plugin discovery in a temporary `HERMES_HOME` and registers its tools and the commands `/explain`, `/feedback`, `/refine` and `/apply-proposals`.
-- The golden set holds at least 10 pull requests with ideal digest entries.
+- The golden set holds at least 10 pull requests with ideal digest entries whose field `approved` is `true`.
 Out of scope: delivery outside Obsidian; the atlas (M4); learning (M6).
 Runs: one digest over one registered kit project, in the maintainer's deployment, once, at the gate, for the maintainer's review against the golden set
 
@@ -65,6 +65,7 @@ Depends on: M2
 Design: 14, 15, 18
 Acceptance:
 - `tf-refinery codemap` on the fixture Rust workspace and the fixture Python package prints the expected nodes and edges.
+- Every node and edge `codemap` prints has one of the kinds of design section 14, checked against the schema.
 - With `--base`, `codemap` reports exactly the added, removed and changed nodes of the fixture diff, and an empty diff for two equal commits.
 - `tf-refinery diagram render` exits 2 for a fixture spec with a node absent from the code graph, one with an edge that has no graph edge, and one with more than 15 nodes.
 - For each valid fixture spec, `diagram render` writes D2 text equal to the expected file and an SVG that `d2` produced without error.
@@ -75,7 +76,7 @@ Acceptance:
 - `tf-refinery site publish` exits 3 and publishes nothing for a private fixture repository, for `site: private`, for a site containing a fixture secret, and when the deployment requires gitleaks and it is not installed.
 - After a change to one fixture module, `site build` rewrites only the pages whose inputs changed.
 - Every source link in the built fixture site points to a file at the build commit.
-Out of scope: languages other than Rust and Python (design section 20, question 2); private hosting; runs (M5).
+Out of scope: languages other than Rust and Python (M8); private hosting; runs (M5).
 Runs: the atlas of one registered public kit project at one pinned commit, built and scanned in the maintainer's deployment, once, at the gate; publication only on the maintainer's instruction
 
 ## M5: Kit 0.3.0 (K2) and run analysis
@@ -90,8 +91,9 @@ Acceptance:
 - `analyze` writes fact sheets only to the machine's `facts_dir`, and the digest and analysis reads find fact sheets in every directory of `facts_read`, on the fixture deployment.
 - `tf-refinery analyze` with the example recipe writes a fact sheet equal to the expected one, including baseline and noise for every metric.
 - `analyze` stops a recipe that runs longer than 600 seconds and exits 1.
+- `analyze` gives the same fact sheet with the example Python recipe and with an equivalent fixture recipe written as a shell script, and exits 1 for a fixture recipe that prints invalid output.
 - The analysis note's Timeline gains an entry when the routed main points change, and no entry otherwise, on the fixture sequence of three ingests.
-Out of scope: run launchers; run layouts other than K2 (design section 20, question 2); moving data between machines.
+Out of scope: run launchers; run adapters (M7); moving data between machines.
 Runs: one real sweep from a registered project, in the maintainer's deployment, once, at the gate
 
 ## M6: Feedback and learning
@@ -106,3 +108,31 @@ Acceptance:
 - For a project with `github_writes: none`, `proposals apply` opens no pull request; for `lessons-prs`, the fake `gh` receives exactly one pull request that adds one Lessons line and ends with the agent-session footer.
 Out of scope: automatic changes to the kit or to Refinery's skills; delivery outside Obsidian.
 Runs: one mining run over one registered kit project's records, in the maintainer's deployment, once, at the gate
+
+## M7: Run adapters
+
+Depends on: M5
+Design: 16, 21
+Acceptance:
+- `tf-refinery runs adapters` on the fixture Criterion output prints exactly the expected run records.
+- `runs adapters` on the fixture pytest-benchmark output prints exactly the expected run records.
+- `runs adapters` on each fixture generic layout (parameters from folder names; parameters from a file; metrics from CSV; metrics from JSON) prints exactly the expected run records.
+- `runs adapters` exits 2 for a fixture `runs.yaml` with an unknown kind, a missing required key, or a pattern that matches nothing.
+- After `runs adapters` and `runs ingest`, a hash of every file in the fixture project equals the hash before.
+- `runs ingest` indexes adapter records and `run.json` records from the same run directory without duplicates.
+Out of scope: Hydra and MLflow adapters; remote layouts.
+Runs: ingest of one registered project's existing benchmark output, in the maintainer's deployment, once, at the gate
+
+## M8: Code map for C, C++, Julia and Fortran
+
+Depends on: M4
+Design: 14
+Acceptance:
+- `tf-refinery codemap` on the fixture C project prints the expected nodes and edges.
+- `codemap` on the fixture C++ project prints the expected nodes and edges.
+- `codemap` on the fixture Julia package prints the expected nodes and edges.
+- `codemap` on the fixture Fortran project prints the expected nodes and edges.
+- For each of the four fixtures, every node and edge has one of the kinds of design section 14, checked against the schema.
+- `codemap` on a fixture project mixing Rust, Python, C++ and Julia files includes nodes from all four languages and ignores a file in a language without an extractor.
+Out of scope: other languages; call graphs beyond `uses` and `implements`.
+Runs: the code map of one registered project in one of these languages, in the maintainer's deployment, once, at the gate
