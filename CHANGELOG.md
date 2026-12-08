@@ -12,8 +12,8 @@ the rules in [WORKFLOW.md](WORKFLOW.md#versions-and-releases).
   four level-2 summary headings (`What was achieved`, `Approach and why`,
   `Tried and dropped`, `Known issues and risks`) in every task pull request
   (including trivial tasks), and `review/references/fidelity.md` checks
-  them against the code and checks that ran. Projects updating copy
-  `.agents/` from the release.
+  them against the code and checks that ran. To adopt this change, projects
+  copy `.agents/` from the release.
 
 ### Repository
 

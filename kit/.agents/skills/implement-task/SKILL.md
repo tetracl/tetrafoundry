@@ -62,12 +62,16 @@ for a decision when the code cannot do what the design states.
    - Required in every task's pull request, trivial tasks included.
    - Use exact heading level (`##`), spelling, case and order, at the start
      of the line; do not put subheadings inside a section body.
-   - `"None."` is a valid section body; do not leave a section empty.
+   - Put the other description parts before the four summary sections, or
+     each under its own `##` heading, so no plain text follows a summary
+     section except the agent-session footer.
+   - `None.` is a valid section body; do not leave a section empty.
    - Each section body is at most 600 characters, counted after trimming.
    - Numbers in `What was achieved` come only from checks or runs that ran.
 3. Unless the plan marks the task trivial, run the review skill in task
    mode. At most two rounds.
-4. When checks and review are complete: `gh pr ready <n>`, and tell the
+4. When checks and review are complete: update the four summary sections if
+   review fixes changed what they say, run `gh pr ready <n>`, and tell the
    maintainer it is ready, with what to look at first.
 
 The maintainer merges, or tells you to (see Merging in `AGENTS.md`). The

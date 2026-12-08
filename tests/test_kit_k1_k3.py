@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 
 import pytest
-from refinery.summary import parse_summary
 
 from tests._repo_checks import REPO_ROOT
 
@@ -52,6 +51,8 @@ def test_m1_fidelity_k1_headings() -> None:
 
 def test_implement_task_k1_rules_and_parser_alignment() -> None:
     """K1 behavioural rules appear in implement-task step 5 and match parse_summary."""
+    from refinery.summary import parse_summary
+
     path = REPO_ROOT / "kit" / ".agents" / "skills" / "implement-task" / "SKILL.md"
     text = path.read_text(encoding="utf-8")
     step5_match = re.search(rf"(?ms)^## 5\. Pull request\b.*?\n(.*?){_NEXT_SECTION}", text)
@@ -61,11 +62,12 @@ def test_implement_task_k1_rules_and_parser_alignment() -> None:
     step2_match = re.search(r"(?ms)^2\.\s+(.*?)(?=^3\.\s|\Z)", step5)
     assert step2_match is not None
     step2 = step2_match.group(1)
+    step2_norm = " ".join(step2.split()).lower()
 
-    assert "trivial" in step2.lower()
-    assert "None." in step2
-    assert "600" in step2
-    assert "checks or runs" in step2.lower()
+    assert "trivial tasks included" in step2_norm
+    assert "`None.`" in step2
+    assert "at most 600 characters, counted after trimming" in step2_norm
+    assert "checks or runs that ran" in step2_norm
 
     heading_lines = [line.strip() for line in step2.splitlines() if re.match(r"^\s*## .+", line)]
     assert heading_lines == [f"## {heading}" for heading in K1_HEADINGS]
@@ -86,10 +88,11 @@ def test_fidelity_k1_check_content() -> None:
     text = path.read_text(encoding="utf-8")
     check_match = re.search(rf"(?ms)^## Check\s*\n(.*?){_NEXT_SECTION}", text)
     assert check_match is not None
-    check_lower = check_match.group(1).lower()
-    assert "agree with the code" in check_lower
-    assert "checks that ran" in check_lower
-    assert "finding" in check_lower
+    check_norm = " ".join(check_match.group(1).split()).lower()
+    assert "agree with the code" in check_norm
+    assert "checks that ran" in check_norm
+    assert "claims more than the code does" in check_norm
+    assert "is a finding" in check_norm
 
 
 @pytest.mark.skip(reason="pending M1.T4")
