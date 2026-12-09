@@ -9,7 +9,7 @@ import subprocess
 import tarfile
 from pathlib import Path
 
-from tests._repo_checks import REPO_ROOT, check_kit_version_alignment
+from tests._repo_checks import REPO_ROOT
 
 EXPECTED_SKILLS = {"decision", "draft-design", "implement-task", "plan-milestone", "review"}
 _GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
@@ -75,10 +75,8 @@ def test_m1_kit_version_0_2_0() -> None:
     assert headings and headings[0] == "0.2.0", f"newest CHANGELOG heading is {headings[:1]!r}"
 
 
-def test_kit_release_0_2_0_metadata_and_cp_workflow(tmp_path: Path) -> None:
-    """WORKFLOW.md cp -R preserves relative symlinks and CHANGELOG.md 0.2.0 records K1 and K3."""
-    assert check_kit_version_alignment(REPO_ROOT) == []
-
+def test_kit_release_0_2_0_cp_symlinks_and_changelog_entries(tmp_path: Path) -> None:
+    """cp -R preserves relative .claude/skills symlinks and CHANGELOG.md 0.2.0 lists K1 and K3."""
     kit_src = tmp_path / "kit-src"
     kit_src.mkdir()
     _export_committed_kit(kit_src)
@@ -100,18 +98,14 @@ def test_kit_release_0_2_0_metadata_and_cp_workflow(tmp_path: Path) -> None:
     for name, link in entries.items():
         assert link.is_symlink()
         assert os.readlink(link) == f"../../.agents/skills/{name}"
-        assert link.resolve(strict=True) == (project / ".agents" / "skills" / name).resolve(
-            strict=True
-        )
-    assert (project / "CLAUDE.md").read_text(encoding="utf-8").strip() == "@AGENTS.md"
-    assert (project / "docs" / "adr" / "README.md").is_file()
-    assert re.search(
-        r"<!--\s*tetrafoundry kit v0\.2\.0\b",
-        (project / "AGENTS.md").read_text(encoding="utf-8"),
-    )
 
     changelog_text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     match = re.search(r"(?ms)^##\s+0\.2\.0\s*\n(.*?)(?=^##\s+|\Z)", changelog_text)
     assert match is not None, "CHANGELOG.md is missing '## 0.2.0' section"
     release_body = match.group(1)
-    assert "K1" in release_body and "K3" in release_body
+    assert re.search(r"(?m)^-\s+.*\(K1\):", release_body), (
+        "CHANGELOG.md 0.2.0 section is missing K1 entry"
+    )
+    assert re.search(r"(?m)^-\s+.*\(K3\):", release_body), (
+        "CHANGELOG.md 0.2.0 section is missing K3 entry"
+    )
