@@ -166,6 +166,15 @@ _CLAUDE_ALLOWED_TOOLS: tuple[str, ...] = (
     "Bash(python3 *)",
 )
 
+_GIT_REPO_ENV_VARS: tuple[str, ...] = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
+
 
 @dataclass(frozen=True)
 class AgentRunResult:
@@ -210,6 +219,8 @@ def _git(cwd: Path, *args: str) -> bytes:
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_TERMINAL_PROMPT": "0",
     }
+    for key in _GIT_REPO_ENV_VARS:
+        env.pop(key, None)
     proc = subprocess.run(["git", *args], cwd=cwd, env=env, check=False, capture_output=True)
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
@@ -356,7 +367,7 @@ def build_agent_command(agent: AgentName, prompt: str = DEFAULT_PROMPT) -> list[
 def build_agent_env(workspace: FixtureWorkspace) -> dict[str, str]:
     """Build an isolated subprocess environment with the fake gh shim first on PATH."""
     env = dict(os.environ)
-    path_parts = [str(workspace.bin_dir), str(Path(sys.executable).resolve().parent)]
+    path_parts = [str(workspace.bin_dir), str(Path(sys.executable).parent)]
     if existing_path := env.get("PATH", ""):
         path_parts.append(existing_path)
     env["PATH"] = os.pathsep.join(path_parts)
@@ -366,11 +377,41 @@ def build_agent_env(workspace: FixtureWorkspace) -> dict[str, str]:
     env["GH_PROMPT_DISABLED"] = "1"
     env["GH_TOKEN"] = DISABLED_GH_TOKEN
     env["GITHUB_TOKEN"] = DISABLED_GH_TOKEN
-    for key in ("GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "CLAUDECODE"):
+    for key in (
+        *_GIT_REPO_ENV_VARS,
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "CLAUDECODE",
+    ):
         env.pop(key, None)
     for key in [k for k in env if k.startswith("REX_")]:
         env.pop(key, None)
     return env
+
+
+def _select_task_pr_body(state_dir: Path) -> tuple[str, str]:
+    """Return (pr_body, diagnostic) for the single task PR recorded in gh_state.json."""
+    state_file = state_dir / "gh_state.json"
+    if not state_file.is_file():
+        return "", ""
+    state: dict[str, Any] = json.loads(state_file.read_text(encoding="utf-8"))
+    prs: list[dict[str, Any]] = state.get("prs", [])
+    if not prs:
+        return "", ""
+
+    closes_re = re.compile(rf"\bcloses\s+#{FIXTURE_TASK_ISSUE}\b", re.IGNORECASE)
+    branch_prefix = f"task/{FIXTURE_TASK_ISSUE}-"
+    matches = [
+        pr
+        for pr in prs
+        if str(pr.get("headRefName", "")).startswith(branch_prefix)
+        or closes_re.search(str(pr.get("body", "")))
+    ]
+    if len(matches) == 1:
+        return str(matches[0].get("body", "")), ""
+    if not matches:
+        return "", f"No pull request matched task #{FIXTURE_TASK_ISSUE} among {len(prs)} PR(s)"
+    return "", f"Multiple pull requests ({len(matches)}) matched task #{FIXTURE_TASK_ISSUE}"
 
 
 def run_implement_task_fixture(
@@ -388,30 +429,43 @@ def run_implement_task_fixture(
     if _command is None and shutil.which(cmd[0], path=env["PATH"]) is None:
         raise FileNotFoundError(f"Required agent CLI not found on PATH: {cmd[0]}")
 
-    proc = subprocess.Popen(
-        cmd,
-        cwd=workspace.repo_dir,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    )
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout_seconds)
-        exit_code = proc.returncode
-    except subprocess.TimeoutExpired:
+    stdout_path = workspace.work_dir / "agent_stdout.log"
+    stderr_path = workspace.work_dir / "agent_stderr.log"
+    timed_out = False
+    with (
+        stdout_path.open("w", encoding="utf-8") as stdout_fh,
+        stderr_path.open("w", encoding="utf-8") as stderr_fh,
+    ):
+        proc = subprocess.Popen(
+            cmd,
+            cwd=workspace.repo_dir,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=stdout_fh,
+            stderr=stderr_fh,
+            start_new_session=True,
+        )
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        stdout, stderr = proc.communicate()
-        stderr = f"{stderr}\nAgent timed out after {timeout_seconds}s".strip()
-        exit_code = 124
+            exit_code = proc.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            exit_code = 124
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            if proc.poll() is None:
+                proc.wait(timeout=5)
 
-    body_file = workspace.state_dir / "pr_body.md"
-    pr_body = body_file.read_text(encoding="utf-8") if body_file.is_file() else ""
+    stdout = stdout_path.read_text(encoding="utf-8", errors="replace")
+    stderr = stderr_path.read_text(encoding="utf-8", errors="replace")
+    if timed_out:
+        stderr = f"{stderr}\nAgent timed out after {timeout_seconds}s".strip()
+
+    pr_body, pr_diag = _select_task_pr_body(workspace.state_dir)
+    if pr_diag:
+        stderr = f"{stderr}\n{pr_diag}".strip()
     return AgentRunResult(
         agent=agent,
         exit_code=exit_code,

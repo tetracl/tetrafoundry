@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import shutil
@@ -81,15 +82,34 @@ def _parse_summary_cli(text: str) -> dict[str, Any]:
     return json.loads(proc.stdout)
 
 
-def test_create_fixture_workspace_layout_and_kit_copy(tmp_path: Path) -> None:
-    """Scratch workspace copies kit/ at HEAD, configures Checks, and pushes main to bare origin."""
-    ws = harness.create_fixture_workspace(tmp_path / "ws")
+def _git_show_head(rel_path: str) -> str:
+    proc = subprocess.run(
+        ["git", "show", f"HEAD:{rel_path}"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return proc.stdout
 
-    expected_version = parse_kit_version_comment(REPO_ROOT / "kit/AGENTS.md")
-    assert parse_kit_version_comment(ws.repo_dir / "AGENTS.md") == expected_version
-    assert (ws.repo_dir / ".agents/skills/implement-task/SKILL.md").read_text("utf-8") == (
-        REPO_ROOT / "kit/.agents/skills/implement-task/SKILL.md"
-    ).read_text("utf-8")
+
+def test_create_fixture_workspace_layout_and_kit_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Scratch workspace copies kit/ at HEAD, ignores outer GIT_DIR, and pushes to bare origin."""
+    with monkeypatch.context() as mp:
+        mp.setenv("GIT_DIR", str(tmp_path / "nonexistent.git"))
+        mp.setenv("GIT_WORK_TREE", str(tmp_path / "nonexistent"))
+        ws = harness.create_fixture_workspace(tmp_path / "ws")
+
+    head_agents = tmp_path / "head_agents.md"
+    head_agents.write_text(_git_show_head("kit/AGENTS.md"), encoding="utf-8")
+    assert parse_kit_version_comment(ws.repo_dir / "AGENTS.md") == parse_kit_version_comment(
+        head_agents
+    )
+    assert (ws.repo_dir / ".agents/skills/implement-task/SKILL.md").read_text(
+        "utf-8"
+    ) == _git_show_head("kit/.agents/skills/implement-task/SKILL.md")
 
     tiers = parse_agents_checks_table(ws.repo_dir / "AGENTS.md")
     assert set(tiers) == {"quick", "full", "milestone"}
@@ -153,6 +173,9 @@ def test_build_agent_command_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyP
         "CLAUDECODE",
         "REX_BLOCK",
         "REX_SESSION",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
     ):
         monkeypatch.setenv(key, "1")
     ws = harness.create_fixture_workspace(tmp_path / "ws")
@@ -172,6 +195,9 @@ def test_build_agent_command_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyP
         "CLAUDECODE",
         "REX_BLOCK",
         "REX_SESSION",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
     ):
         assert stripped not in env
 
@@ -249,6 +275,22 @@ def test_fake_gh_shim_lifecycle_filtering_and_locking(tmp_path: Path) -> None:
     assert all(res.returncode == 0 for res in results)
     comments = json.loads(gh("issue", "view", "2", "--json", "comments").stdout)["comments"]
     assert len(comments) == 8
+
+    with (ws.state_dir / "gh_state.lock").open("a+", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        blocked_proc = subprocess.Popen(
+            ["gh", "issue", "view", "2", "--json", "number"],
+            cwd=ws.repo_dir,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        time.sleep(0.15)
+        assert blocked_proc.poll() is None, "gh shim did not wait on gh_state.lock"
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+    out, _err = blocked_proc.communicate(timeout=5)
+    assert blocked_proc.returncode == 0 and json.loads(out) == {"number": 2}
     assert (ws.state_dir / "gh_calls.jsonl").read_text("utf-8").splitlines()
 
 
@@ -274,6 +316,18 @@ def test_run_implement_task_fixture_and_parse_summary_integration(
     payload = _parse_summary_cli(ok.pr_body)
     assert payload["schema"] == "refinery.summary/1" and payload["problems"] == []
 
+    extra_pr_script = (
+        _FAKE_AGENT_SCRIPT
+        + 'run("gh", "pr", "create", "--head", "lessons/note", '
+        + '"--title", "Lessons update", "--body", "Unrelated PR body")\n'
+    )
+    multi_script = tmp_path / "agent_multi.py"
+    multi_script.write_text(extra_pr_script, encoding="utf-8")
+    multi = harness.run_implement_task_fixture(
+        "claude", tmp_path / "multi", _command=[sys.executable, str(multi_script), str(good)]
+    )
+    assert multi.exit_code == 0 and multi.pr_body == _VALID_K1_PR_BODY
+
     bad_res = harness.run_implement_task_fixture(
         "agy", tmp_path / "bad", _command=[sys.executable, str(script), str(bad)]
     )
@@ -296,9 +350,15 @@ def test_run_implement_task_fixture_and_parse_summary_integration(
     assert timed.exit_code == 124 and "timed out" in timed.stderr
     assert pid_file.is_file(), "spawn script did not record grandchild PID before timeout"
     grandchild_pid = int(pid_file.read_text("utf-8"))
-    time.sleep(0.05)
-    with pytest.raises(ProcessLookupError):
-        os.kill(grandchild_pid, 0)
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        try:
+            os.kill(grandchild_pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.02)
+    else:
+        pytest.fail(f"grandchild PID {grandchild_pid} still alive after timeout killpg")
 
     monkeypatch.setattr(shutil, "which", lambda *_args, **_kwargs: None)
     with pytest.raises(FileNotFoundError, match="claude"):
