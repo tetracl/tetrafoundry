@@ -19,7 +19,6 @@ def _tf_refinery_bin() -> str:
 
 
 @pytest.mark.milestone
-@pytest.mark.skip(reason="pending M1.T6")
 def test_m1_agent_implement_task_k1_summary(tmp_path: Path) -> None:
     """A10: Claude Code and Antigravity runs produce K1 summaries with no parse problems."""
     exe = _tf_refinery_bin()
