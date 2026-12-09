@@ -6,6 +6,8 @@ the rules in [WORKFLOW.md](WORKFLOW.md#versions-and-releases).
 
 ## Unreleased
 
+## 0.2.0
+
 ### Added
 
 - Pull request summary sections (K1): `implement-task` step 5 now requires

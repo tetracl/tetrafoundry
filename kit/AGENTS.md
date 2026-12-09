@@ -1,6 +1,6 @@
 # <project name>: rules for agents
 
-<!-- tetrafoundry kit v0.1.0 (https://github.com/tetracl/tetrafoundry). Keep this line: it records which kit version this project follows. -->
+<!-- tetrafoundry kit v0.2.0 (https://github.com/tetracl/tetrafoundry). Keep this line: it records which kit version this project follows. -->
 
 <One paragraph: what this project is and who uses it.>
 
