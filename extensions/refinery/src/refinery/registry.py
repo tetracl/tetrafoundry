@@ -24,9 +24,9 @@ ALLOWED_MACHINE_KEYS = frozenset({"jobs", "facts_dir", "facts_read", "site_dir"}
 ALLOWED_JOBS = frozenset({"ingest", "digest", "atlas", "mine"})
 ALLOWED_PUBLISH_KEYS = frozenset({"require"})
 
-_NAME_RE = re.compile(r"^[a-z0-9-]+$")
-_GITHUB_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
-_GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+_NAME_RE = re.compile(r"[a-z0-9-]+")
+_GITHUB_OWNER_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}")
+_GITHUB_REPO_RE = re.compile(r"[A-Za-z0-9._-]{1,100}")
 _FENCE_OPEN_RE = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
 
 
@@ -35,16 +35,24 @@ class RegistryError(ValueError):
 
 
 class _YamlLoader(yaml.SafeLoader):
-    """SafeLoader using YAML 1.2 booleans (keeping ``off`` as str) and rejecting duplicate keys."""
+    """SafeLoader using YAML 1.2 booleans, string scalars, and duplicate-key rejection."""
 
 
+_DROPPED_IMPLICIT_TAGS = frozenset(
+    {
+        "tag:yaml.org,2002:bool",
+        "tag:yaml.org,2002:int",
+        "tag:yaml.org,2002:float",
+        "tag:yaml.org,2002:timestamp",
+    }
+)
 _YamlLoader.yaml_implicit_resolvers = {
-    ch: [(tag, rx) for tag, rx in resolvers if tag != "tag:yaml.org,2002:bool"]
+    ch: [(tag, rx) for tag, rx in resolvers if tag not in _DROPPED_IMPLICIT_TAGS]
     for ch, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
 }
 _YamlLoader.add_implicit_resolver(
     "tag:yaml.org,2002:bool",
-    re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"),
+    re.compile(r"\A(?:true|True|TRUE|false|False|FALSE)\Z"),
     list("tTfF"),
 )
 
@@ -52,9 +60,10 @@ _YamlLoader.add_implicit_resolver(
 def _construct_unique_mapping(
     loader: _YamlLoader, node: yaml.MappingNode, deep: bool = False
 ) -> dict[Any, Any]:
-    loader.flatten_mapping(node)
-    mapping: dict[Any, Any] = {}
-    for key_node, value_node in node.value:
+    seen_explicit: set[Any] = set()
+    for key_node, _ in node.value:
+        if key_node.tag == "tag:yaml.org,2002:merge":
+            continue
         key = loader.construct_object(key_node, deep=deep)
         if not isinstance(key, Hashable):
             raise yaml.constructor.ConstructorError(
@@ -63,15 +72,15 @@ def _construct_unique_mapping(
                 "found unhashable key",
                 key_node.start_mark,
             )
-        if key in mapping:
+        if key in seen_explicit:
             raise yaml.constructor.ConstructorError(
                 "while constructing a mapping",
                 node.start_mark,
                 f"found duplicate key {key!r}",
                 key_node.start_mark,
             )
-        mapping[key] = loader.construct_object(value_node, deep=deep)
-    return mapping
+        seen_explicit.add(key)
+    return loader.construct_mapping(node, deep=deep)
 
 
 _YamlLoader.add_constructor(
@@ -145,7 +154,7 @@ def _load_yaml_from_markdown(path: Path, *, label: str) -> Any:
     block = _extract_yaml_block(text, source=label)
     try:
         return yaml.load(block, Loader=_YamlLoader)
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, ValueError, RecursionError) as exc:
         raise RegistryError(f"invalid YAML in {label}: {exc}") from exc
 
 
@@ -184,7 +193,7 @@ def _require_choice(value: Any, allowed: frozenset[str], *, context: str) -> str
 
 
 def _require_name(value: Any, *, context: str) -> str:
-    if not isinstance(value, str) or not _NAME_RE.match(value):
+    if not isinstance(value, str) or not _NAME_RE.fullmatch(value):
         raise RegistryError(f"{context}: invalid name {value!r} (expected [a-z0-9-]+)")
     return value
 
@@ -194,8 +203,8 @@ def _validate_repo(value: Any, *, entry_label: str) -> str:
         raise RegistryError(f"project {entry_label!r}: missing or non-string 'repo'")
     parts = value.split("/")
     if len(parts) != 2 or not (
-        _GITHUB_OWNER_RE.match(parts[0])
-        and _GITHUB_REPO_RE.match(parts[1])
+        _GITHUB_OWNER_RE.fullmatch(parts[0])
+        and _GITHUB_REPO_RE.fullmatch(parts[1])
         and parts[1] not in {".", ".."}
     ):
         raise RegistryError(
@@ -310,7 +319,7 @@ def _validate_project_entry(raw: Any, index: int) -> dict[str, Any]:
         entry_map.get("key_metrics", []), context=f"project {name!r} 'key_metrics'"
     )
     site = _require_choice(
-        entry_map.get("site", "auto"), ALLOWED_SITES, context=f"project {name!r} 'site'"
+        entry_map.get("site", "off"), ALLOWED_SITES, context=f"project {name!r} 'site'"
     )
     digest = entry_map.get("digest", True)
     if not isinstance(digest, bool):

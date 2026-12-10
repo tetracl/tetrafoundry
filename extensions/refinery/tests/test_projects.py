@@ -129,7 +129,7 @@ def test_defaults_empty_list_and_tilde_fence(tmp_path: Path) -> None:
                 "key_metrics": [],
                 "runs": [],
                 "role": "follower",
-                "site": "auto",
+                "site": "off",
                 "digest": True,
                 "github_writes": "none",
             }
@@ -146,6 +146,8 @@ def test_defaults_empty_list_and_tilde_fence(tmp_path: Path) -> None:
     ("yaml_entry", "token"),
     [
         ("name: Bad_Name\n  repo: owner/x\n  role: maintainer", "bad_name"),
+        ('name: "example\\n"\n  repo: owner/x\n  role: maintainer', "example"),
+        ('name: ok-name\n  repo: "owner/x\\n"\n  role: maintainer', "ok-name"),
         ("name: ok-name\n  repo: https://github.com/owner/x\n  role: maintainer", "ok-name"),
         ("name: ok-name\n  repo: owner/a/b\n  role: maintainer", "ok-name"),
         ("name: ok-name\n  repo: -owner/repo\n  role: maintainer", "ok-name"),
@@ -162,6 +164,10 @@ def test_defaults_empty_list_and_tilde_fence(tmp_path: Path) -> None:
         ("name: ok-name\n  repo: owner/x\n  role: maintainer\n  key_metrics: time_s", "ok-name"),
         ("name: dup-key\n  repo: owner/x\n  role: maintainer\n  role: follower", "duplicate"),
         ("name: !!python/object/apply:os.system ['echo']\n  repo: o/r\n  role: follower", "yaml"),
+        (
+            "name: bad-ts\n  repo: o/r\n  role: follower\n  key_metrics: [!!timestamp 2026-13-01]",
+            "yaml",
+        ),
     ],
 )
 def test_project_validation_and_yaml_safety(tmp_path: Path, yaml_entry: str, token: str) -> None:
@@ -171,6 +177,32 @@ def test_project_validation_and_yaml_safety(tmp_path: Path, yaml_entry: str, tok
     with pytest.raises(RegistryError) as exc_info:
         load_projects(vault, machine="laptop")
     assert token in str(exc_info.value).lower()
+
+
+def test_numeric_date_names_and_yaml_merge_overrides(tmp_path: Path) -> None:
+    deploy = (
+        "```yaml\naudience: 2026-02-30\nmachines:\n  2026-12-10:\n    jobs: [ingest]\n  01: {}\n"
+        "```\n"
+    )
+    projects = (
+        "```yaml\n"
+        "- &base\n"
+        "  name: 12345\n"
+        "  repo: owner/12345\n"
+        "  path:\n"
+        "    2026-12-10: ~/p/12345\n"
+        "  key_metrics: [2026-13-01]\n"
+        "  role: follower\n"
+        "- <<: *base\n"
+        "  name: 2026-12-10\n"
+        "  repo: owner/dated\n"
+        "```\n"
+    )
+    vault = _make_vault(tmp_path, deployment_md=deploy, projects_md=projects)
+    res = load_projects(vault, machine="2026-12-10")
+    assert [p["name"] for p in res["projects"]] == ["12345", "2026-12-10"]
+    assert res["projects"][0]["key_metrics"] == ["2026-13-01"]
+    assert res["projects"][1]["role"] == "follower"
 
 
 def test_markdown_fence_extraction(tmp_path: Path) -> None:
