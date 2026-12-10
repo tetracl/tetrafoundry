@@ -31,6 +31,12 @@ path of the task's section in the plan. You need no network access.
 - Does the change touch what verifies it (the check commands in
   `AGENTS.md`, CI workflows, tolerances) without the plan giving the task
   that job?
+- Do the four pull request summary sections (`What was achieved`,
+  `Approach and why`, `Tried and dropped`, `Known issues and risks`) exist
+  as exact level-2 headings in order, each non-empty and at most 600
+  characters, and do they agree with the code and with the checks that ran?
+  A section that claims more than the code does, or a number in
+  `What was achieved` not from a check or run that ran, is a finding.
 
 ## Calibrate
 - **blocking:** an acceptance row not met, an interface or a behaviour that

@@ -1,6 +1,6 @@
 # tetrafoundry: rules for agents
 
-<!-- tetrafoundry kit v0.1.0 (https://github.com/tetracl/tetrafoundry). Keep this line: it records which kit version this project follows. -->
+<!-- tetrafoundry kit v0.2.0 (https://github.com/tetracl/tetrafoundry). Keep this line: it records which kit version this project follows. -->
 
 tetrafoundry builds tools and skills that turn coding agents into dependable
 lab tools for scientific software and scientific computing. It ships two
@@ -29,7 +29,8 @@ Files hold the content. Never record progress in files.
 
 ## Skills
 
-When the maintainer asks for one of these, read the file and follow it.
+When the maintainer asks for one of these, read the file or section and
+follow it.
 
 | The maintainer says | Read and follow |
 | --- | --- |
@@ -38,6 +39,7 @@ When the maintainer asks for one of these, read the file and follow it.
 | "Do the next task", "Do task #<n>", "Continue", "Start task #<n> over", "Drop task #<n>" | `.agents/skills/implement-task/SKILL.md` |
 | "Review pull request #<n>", "Run the gate for M<n>" | `.agents/skills/review/SKILL.md` |
 | "Draft an ADR for ...", or you must stop for a decision | `.agents/skills/decision/SKILL.md` |
+| "Explore ...", "Look into ..." | The "Exploration" section below |
 
 ## Rules
 
@@ -88,6 +90,41 @@ When the maintainer asks for one of these, read the file and follow it.
     following "Keeping projects up to date" in `WORKFLOW.md`. Project
     sections (this opening, rules 11–13, Checks, Protected paths, Lessons)
     may change through normal pull requests.
+
+## Exploration
+
+For exploratory work outside a milestone (an investigation, a quick
+experiment, a one-off analysis):
+
+1. Before exploring, create an issue titled `Explore: <question>`,
+   labelled `exploration` (create the label once with
+   `gh label create exploration --force` if it is missing). It is not a
+   sub-issue of a milestone, and it never blocks or is blocked by a task.
+2. Commit nothing to the main branch. Code worth keeping becomes a task
+   through the normal plan.
+3. When done, or when stopping, comment on the issue with the four summary
+   sections as exact level-2 Markdown headings, in this order, then close
+   it:
+
+       ## What was achieved
+       ## Approach and why
+       ## Tried and dropped
+       ## Known issues and risks
+
+   Closing is allowed for exploration issues only; rule 9 still forbids
+   closing milestone issues.
+
+Rules for the closing comment:
+- Use exact heading level (`##`), spelling, case and order, at the start
+  of the line; do not put subheadings inside a section body.
+- Put any other closing notes before the four summary sections, or under
+  their own `##` heading, so no plain text follows a summary section
+  except the agent-session footer.
+- `None.` is a valid section body; do not leave a section empty.
+- Each section body is at most 600 characters, counted after trimming.
+- Numbers in `What was achieved` come only from checks or runs that ran.
+- Rules 7 and 8 apply: no raw output, tokens, keys, host names or paths
+  outside the repository, and end with `*Posted by an agent session.*`.
 
 ## Orchestration
 
@@ -159,8 +196,9 @@ requests the maintainer merges.
 
 - Milestone issue: title `M<n>: <title>`, label `milestone`. Task issue:
   title `M<n>.T<k>: <title>`, label `task`, sub-issue of its milestone,
-  marked as blocked by the tasks it needs.
-- Labels in use: `milestone`, `task`, `in-progress`, `decision`.
+  marked as blocked by the tasks it needs. Exploration issue: title
+  `Explore: <question>`, label `exploration`, not a sub-issue of a milestone.
+- Labels in use: `milestone`, `task`, `in-progress`, `decision`, `exploration`.
 - Branches: `task/<issue>-<short-name>`, `plan/M<n>`, `adr/<NNNN>-<short-name>`.
 - A task's pull request says `Closes #<issue>` and stays a draft until its
   checks and review are complete.
