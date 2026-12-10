@@ -2,52 +2,30 @@
 
 from __future__ import annotations
 
-import io
-import os
 import shutil
-import subprocess
-import tarfile
 from pathlib import Path
 
-from tests._repo_checks import REPO_ROOT, check_pinned_copy, parse_kit_version_comment
-
-_GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-
-
-def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
-        ["git", *args], cwd=repo, env=_GIT_ENV, check=True, capture_output=True, text=True
-    )
-
-
-def _extract_archive(ref: str, paths: tuple[str, ...], dest: Path) -> None:
-    proc = subprocess.run(
-        ["git", "archive", ref, "--", *paths], cwd=REPO_ROOT, check=True, capture_output=True
-    )
-    with tarfile.open(fileobj=io.BytesIO(proc.stdout)) as archive:
-        if hasattr(tarfile, "tar_filter"):
-            archive.extractall(dest, filter="tar")
-        else:
-            archive.extractall(dest)
+from tests._helpers import REPO_ROOT, extract_git_archive, run_git
+from tests._repo_checks import check_pinned_copy, parse_kit_version_comment
 
 
 def _make_pinned_fixture(dest: Path) -> Path:
     dest.mkdir()
-    _git(dest, "init")
-    _git(dest, "config", "user.email", "test@example.invalid")
-    _git(dest, "config", "user.name", "Test User")
-    _extract_archive("HEAD", (".agents", ".claude", "AGENTS.md"), dest)
+    run_git(dest, "init")
+    run_git(dest, "config", "user.email", "test@example.invalid")
+    run_git(dest, "config", "user.name", "Test User")
+    extract_git_archive(REPO_ROOT, "HEAD", (".agents", ".claude", "AGENTS.md"), dest)
     tag = f"v{parse_kit_version_comment(dest / 'AGENTS.md')}"
-    _extract_archive(tag, ("kit/.agents", "kit/.claude"), dest)
-    _git(dest, "add", ".")
-    _git(dest, "commit", "-m", "base")
-    _git(dest, "tag", tag)
+    extract_git_archive(REPO_ROOT, tag, ("kit/.agents", "kit/.claude"), dest)
+    run_git(dest, "add", ".")
+    run_git(dest, "commit", "-m", "base")
+    run_git(dest, "tag", tag)
 
     # Advance kit/.agents/ after tagging; root .agents/ must still be checked against the tag.
     kit_skill = dest / "kit" / ".agents" / "skills" / "review" / "SKILL.md"
     kit_skill.write_text(kit_skill.read_text(encoding="utf-8") + "\n<!-- post-tag -->\n", "utf-8")
-    _git(dest, "add", "kit/.agents/skills/review/SKILL.md")
-    _git(dest, "commit", "-m", "advance kit after tag")
+    run_git(dest, "add", "kit/.agents/skills/review/SKILL.md")
+    run_git(dest, "commit", "-m", "advance kit after tag")
     return dest
 
 

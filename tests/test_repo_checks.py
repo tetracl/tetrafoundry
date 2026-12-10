@@ -20,7 +20,7 @@ from tests._repo_checks import (
 
 
 def test_m1_agents_checks_tiers() -> None:
-    """A1: quick, full, and milestone tiers are filled in, and quick and full exit 0."""
+    """A1 (fast): quick, full, and milestone tiers are filled in in root AGENTS.md."""
     tiers = parse_agents_checks_table(REPO_ROOT / "AGENTS.md")
     for tier in ("quick", "full", "milestone"):
         assert tier in tiers, f"missing {tier!r} tier in AGENTS.md"
@@ -29,11 +29,33 @@ def test_m1_agents_checks_tiers() -> None:
         assert "Not set yet" not in command
         assert not (command.startswith("<") and command.endswith(">"))
 
+
+@pytest.mark.milestone
+def test_m1_agents_checks_tiers_run() -> None:
+    """A1 (milestone): quick and full tiers in root AGENTS.md exit 0."""
     if os.environ.get(CHECKS_RECURSION_ENV) == "1":
-        return
+        pytest.skip("skipping nested check-tier run inside checks test")
 
     assert run_checks_tier(REPO_ROOT, "quick") == 0
     assert run_checks_tier(REPO_ROOT, "full") == 0
+
+
+def test_agents_checks_tiers_fast_does_not_nest_and_run_is_milestone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GA1: fast tier check does not invoke run_checks_tier; nested tier runs are milestone-only."""
+    mod = sys.modules[__name__]
+
+    def _fail(*_args: object, **_kwargs: object) -> int:
+        raise AssertionError("fast A1 test must not invoke run_checks_tier")
+
+    monkeypatch.setattr(mod, "run_checks_tier", _fail)
+    test_m1_agents_checks_tiers()
+
+    run_fn = getattr(mod, "test_m1_agents_checks_tiers_run", None)
+    assert run_fn is not None, "expected milestone test_m1_agents_checks_tiers_run"
+    marks = {mark.name for mark in getattr(run_fn, "pytestmark", ())}
+    assert "milestone" in marks
 
 
 def test_parse_agents_checks_table_edge_cases(tmp_path: Path) -> None:

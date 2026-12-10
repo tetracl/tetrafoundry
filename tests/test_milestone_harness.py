@@ -16,7 +16,8 @@ from typing import Any
 import pytest
 
 from tests import _agent_harness as harness
-from tests._repo_checks import REPO_ROOT, parse_agents_checks_table, parse_kit_version_comment
+from tests._helpers import REPO_ROOT, run_git, tf_refinery_bin
+from tests._repo_checks import parse_agents_checks_table, parse_kit_version_comment
 
 _VALID_K1_PR_BODY = (
     "Closes #2\n\n"
@@ -74,23 +75,14 @@ run("gh", "pr", "ready", "3")
 
 
 def _parse_summary_cli(text: str) -> dict[str, Any]:
-    exe = Path(sys.executable).parent / "tf-refinery"
-    assert exe.is_file(), f"tf-refinery not installed: {exe}"
     proc = subprocess.run(
-        [str(exe), "parse-summary", "-"], input=text, capture_output=True, text=True, check=True
-    )
-    return json.loads(proc.stdout)
-
-
-def _git_show_head(rel_path: str) -> str:
-    proc = subprocess.run(
-        ["git", "show", f"HEAD:{rel_path}"],
-        cwd=REPO_ROOT,
+        [tf_refinery_bin(), "parse-summary", "-"],
+        input=text,
         capture_output=True,
         text=True,
         check=True,
     )
-    return proc.stdout
+    return json.loads(proc.stdout)
 
 
 def test_create_fixture_workspace_layout_and_kit_copy(
@@ -103,13 +95,15 @@ def test_create_fixture_workspace_layout_and_kit_copy(
         ws = harness.create_fixture_workspace(tmp_path / "ws")
 
     head_agents = tmp_path / "head_agents.md"
-    head_agents.write_text(_git_show_head("kit/AGENTS.md"), encoding="utf-8")
+    head_agents.write_text(
+        run_git(REPO_ROOT, "show", "HEAD:kit/AGENTS.md").stdout, encoding="utf-8"
+    )
     assert parse_kit_version_comment(ws.repo_dir / "AGENTS.md") == parse_kit_version_comment(
         head_agents
     )
-    assert (ws.repo_dir / ".agents/skills/implement-task/SKILL.md").read_text(
-        "utf-8"
-    ) == _git_show_head("kit/.agents/skills/implement-task/SKILL.md")
+    assert (ws.repo_dir / ".agents/skills/implement-task/SKILL.md").read_text("utf-8") == run_git(
+        REPO_ROOT, "show", "HEAD:kit/.agents/skills/implement-task/SKILL.md"
+    ).stdout
 
     tiers = parse_agents_checks_table(ws.repo_dir / "AGENTS.md")
     assert set(tiers) == {"quick", "full", "milestone"}
@@ -123,9 +117,7 @@ def test_create_fixture_workspace_layout_and_kit_copy(
     assert {p.name for p in links} == expected_skills
     assert all(p.is_symlink() and p.resolve(strict=True).is_dir() for p in links)
 
-    origin = subprocess.run(
-        ["git", "remote", "get-url", "origin"], cwd=ws.repo_dir, capture_output=True, text=True
-    ).stdout.strip()
+    origin = run_git(ws.repo_dir, "remote", "get-url", "origin").stdout.strip()
     assert Path(origin).resolve() == ws.origin_dir.resolve()
 
     env = harness.build_agent_env(ws)
@@ -299,9 +291,7 @@ def test_run_implement_task_fixture_and_parse_summary_integration(
         "claude", tmp_path / "ok", _command=[sys.executable, str(script), str(good)]
     )
     assert ok.exit_code == 0 and ok.pr_body == _VALID_K1_PR_BODY
-    branches = subprocess.run(
-        ["git", "branch", "--list"], cwd=tmp_path / "ok/origin.git", capture_output=True, text=True
-    ).stdout
+    branches = run_git(tmp_path / "ok/origin.git", "branch", "--list").stdout
     assert "task/2-greet" in branches
     payload = _parse_summary_cli(ok.pr_body)
     assert payload["schema"] == "refinery.summary/1" and payload["problems"] == []
