@@ -11,7 +11,9 @@ import tarfile
 from collections import Counter
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from tests._helpers import REPO_ROOT as REPO_ROOT
+from tests._helpers import run_git
+
 CHECKS_RECURSION_ENV = "TETRAFOUNDRY_IN_CHECKS_TEST"
 
 EXPECTED_LICENSE_SHA256: dict[str, str] = {
@@ -33,16 +35,6 @@ _RELEASE_HEADING_RE = re.compile(
 _CHECKS_HEADING_RE = re.compile(r"(?m)^##\s+Checks\s*$")
 _ANY_H2_RE = re.compile(r"(?m)^##\s+")
 _TABLE_SEP_CELL_RE = re.compile(r"^:?-+:?$")
-
-
-def _git_env() -> dict[str, str]:
-    return {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-
-
-def _git_text(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args], cwd=repo_root, env=_git_env(), check=False, capture_output=True, text=True
-    )
 
 
 def _split_markdown_row(line: str) -> list[str] | None:
@@ -120,6 +112,14 @@ def _parse_citation_version_text(text: str) -> str | None:
     return (match.group("quoted") or match.group("bare")) if match else None
 
 
+def parse_citation_version(citation_cff: Path) -> str:
+    """Extract the version field from a CITATION.cff file."""
+    version = _parse_citation_version_text(citation_cff.read_text(encoding="utf-8"))
+    if version is None:
+        raise ValueError(f"CITATION.cff has no version field: {citation_cff}")
+    return version
+
+
 def _parse_changelog_sections(text: str) -> list[tuple[str, str]]:
     matches = list(_CHANGELOG_HEADING_RE.finditer(text))
     return [
@@ -140,6 +140,18 @@ def _release_version(heading: str) -> str:
     return match.group("version") if match else heading
 
 
+def parse_newest_changelog_version(changelog_md: Path) -> str:
+    """Extract the newest released version heading from a CHANGELOG.md file."""
+    released = [
+        _release_version(h)
+        for h, _ in _parse_changelog_sections(changelog_md.read_text(encoding="utf-8"))
+        if not _is_unreleased(h)
+    ]
+    if not released:
+        raise ValueError(f"CHANGELOG.md has no released version heading: {changelog_md}")
+    return released[0]
+
+
 def _meaningful_changelog_lines(body: str) -> list[str]:
     cleaned = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
     return [
@@ -153,7 +165,7 @@ def _read_text_at_ref(repo_root: Path, ref: str | None, rel_path: str) -> str | 
     if ref is None:
         path = repo_root / rel_path
         return path.read_text(encoding="utf-8") if path.is_file() else None
-    proc = _git_text(repo_root, "show", f"{ref}:{rel_path}")
+    proc = run_git(repo_root, "show", f"{ref}:{rel_path}", check=False)
     return proc.stdout if proc.returncode == 0 else None
 
 
@@ -163,12 +175,14 @@ def _changed_kit_files(repo_root: Path, base_ref: str, head_ref: str | None) -> 
         if head_ref is None
         else ("diff", "--name-only", base_ref, head_ref, "--", "kit")
     )
-    diff_proc = _git_text(repo_root, *diff_args)
+    diff_proc = run_git(repo_root, *diff_args, check=False)
     if diff_proc.returncode != 0:
         return f"git diff failed: {diff_proc.stderr.strip()}"
     lines = diff_proc.stdout.splitlines()
     if head_ref is None:
-        untracked = _git_text(repo_root, "ls-files", "--others", "--exclude-standard", "--", "kit")
+        untracked = run_git(
+            repo_root, "ls-files", "--others", "--exclude-standard", "--", "kit", check=False
+        )
         if untracked.returncode != 0:
             return f"git ls-files failed: {untracked.stderr.strip()}"
         lines.extend(untracked.stdout.splitlines())
@@ -232,41 +246,36 @@ def check_kit_changelog_consistency(
     ]
 
 
-def check_kit_version_alignment(repo_root: Path) -> list[str]:
+def check_kit_version_alignment(
+    repo_root: Path,
+    *,
+    expected_version: str | None = None,
+) -> list[str]:
     """Verify kit/AGENTS.md, CITATION.cff, and CHANGELOG.md name the same version."""
     problems: list[str] = []
     versions: dict[str, str] = {}
 
-    try:
-        versions["kit/AGENTS.md"] = parse_kit_version_comment(repo_root / "kit" / "AGENTS.md")
-    except (OSError, ValueError) as exc:
-        problems.append(f"kit/AGENTS.md: {exc}")
-
-    citation_path = repo_root / "CITATION.cff"
-    if not citation_path.is_file():
-        problems.append("CITATION.cff is missing")
-    elif (ver := _parse_citation_version_text(citation_path.read_text(encoding="utf-8"))) is None:
-        problems.append("CITATION.cff has no version field")
-    else:
-        versions["CITATION.cff"] = ver
-
-    changelog_path = repo_root / "CHANGELOG.md"
-    if not changelog_path.is_file():
-        problems.append("CHANGELOG.md is missing")
-    else:
-        released = [
-            _release_version(h)
-            for h, _ in _parse_changelog_sections(changelog_path.read_text(encoding="utf-8"))
-            if not _is_unreleased(h)
-        ]
-        if not released:
-            problems.append("CHANGELOG.md has no released version heading")
-        else:
-            versions["CHANGELOG.md"] = released[0]
+    for label, path, parser in (
+        ("kit/AGENTS.md", repo_root / "kit" / "AGENTS.md", parse_kit_version_comment),
+        ("CITATION.cff", repo_root / "CITATION.cff", parse_citation_version),
+        ("CHANGELOG.md", repo_root / "CHANGELOG.md", parse_newest_changelog_version),
+    ):
+        if not path.is_file():
+            problems.append(f"{label} is missing")
+            continue
+        try:
+            versions[label] = parser(path)
+        except (OSError, ValueError) as exc:
+            problems.append(f"{label}: {exc}")
 
     if len(versions) == 3 and len(set(versions.values())) != 1:
         summary = ", ".join(f"{name}={ver!r}" for name, ver in versions.items())
         problems.append(f"Version mismatch across kit metadata: {summary}")
+    elif expected_version is not None:
+        wrong = {name: ver for name, ver in versions.items() if ver != expected_version}
+        if wrong:
+            summary = ", ".join(f"{name}={ver!r}" for name, ver in wrong.items())
+            problems.append(f"Expected kit metadata version {expected_version!r}, found {summary}")
     return problems
 
 
@@ -296,15 +305,23 @@ def check_pinned_copy(repo_root: Path) -> list[str]:
     except (OSError, ValueError) as exc:
         return [f"Cannot read pinned kit version from AGENTS.md: {exc}"]
 
-    if _git_text(repo_root, "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}").returncode != 0:
+    if (
+        run_git(
+            repo_root, "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}", check=False
+        ).returncode
+        != 0
+    ):
         return [f"Pinned kit tag {tag!r} does not exist in repository"]
 
-    archive_proc = subprocess.run(
-        ["git", "archive", tag, "--", "kit/.agents", "kit/.claude/skills"],
-        cwd=repo_root,
-        env=_git_env(),
+    archive_proc = run_git(
+        repo_root,
+        "archive",
+        tag,
+        "--",
+        "kit/.agents",
+        "kit/.claude/skills",
         check=False,
-        capture_output=True,
+        text=False,
     )
     if archive_proc.returncode != 0:
         err = archive_proc.stderr.decode("utf-8", errors="replace").strip()
@@ -335,7 +352,7 @@ def check_pinned_copy(repo_root: Path) -> list[str]:
         return problems
 
     ignored_args = ("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--")
-    ignored_proc = _git_text(repo_root, *ignored_args, ".agents", ".claude/skills")
+    ignored_proc = run_git(repo_root, *ignored_args, ".agents", ".claude/skills", check=False)
     ignored = set(ignored_proc.stdout.split("\0")) if ignored_proc.returncode == 0 else set()
     af, al = _walk_tree(repo_root / ".agents", ".agents")
     cf, cl = _walk_tree(repo_root / ".claude" / "skills", ".claude/skills")

@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 from refinery.summary import AGENT_SESSION_FOOTER, MAX_SECTION_CHARS, parse_summary
 
+from tests._helpers import tf_refinery_bin
+
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "parse_summary"
 FIXTURE_CASES = (
     "complete",
@@ -24,15 +26,9 @@ FIXTURE_CASES = (
 )
 
 
-def _tf_refinery_bin() -> str:
-    candidate = Path(sys.executable).parent / "tf-refinery"
-    assert candidate.is_file(), f"tf-refinery not installed in active environment: {candidate}"
-    return str(candidate)
-
-
 def test_m1_parse_summary_fixtures() -> None:
     """A6: tf-refinery parse-summary matches expected problems for all 8 fixture descriptions."""
-    exe = _tf_refinery_bin()
+    exe = tf_refinery_bin()
     for case in FIXTURE_CASES:
         input_path = FIXTURES_DIR / f"{case}.md"
         expected_path = FIXTURES_DIR / f"{case}.expected.json"
@@ -71,7 +67,7 @@ def _run_cli(
     input_bytes: bytes | None = None,
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]:
-    exe = _tf_refinery_bin()
+    exe = tf_refinery_bin()
     if input_bytes is not None:
         return subprocess.run(
             [exe, *args], input=input_bytes, capture_output=True, env=env, check=False

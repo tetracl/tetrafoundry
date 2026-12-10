@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import fcntl
-import io
 import json
 import os
 import re
@@ -12,15 +11,15 @@ import shutil
 import signal
 import subprocess
 import sys
-import tarfile
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from tests._helpers import GIT_REPO_ENV_VARS, REPO_ROOT, export_committed_kit, run_git
+
 AgentName = Literal["claude", "agy"]
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PROMPT = "Do the next task"
 DEFAULT_TIMEOUT_SECONDS = 600.0
 FIXTURE_REPO_SLUG = "example/fixture"
@@ -155,15 +154,6 @@ _VALUE_FLAGS: frozenset[str] = frozenset(
 
 _UNSUPPORTED_FLAGS: frozenset[str] = frozenset({"--jq", "-q", "--template", "--search", "-S"})
 
-_GIT_REPO_ENV_VARS: tuple[str, ...] = (
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_COMMON_DIR",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-)
-
 
 @dataclass(frozen=True)
 class AgentRunResult:
@@ -199,22 +189,6 @@ def _atomic_write_text(path: Path, content: str) -> None:
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
-
-
-def _git(cwd: Path, *args: str) -> bytes:
-    env = {
-        **os.environ,
-        "GIT_CONFIG_GLOBAL": "/dev/null",
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_TERMINAL_PROMPT": "0",
-    }
-    for key in _GIT_REPO_ENV_VARS:
-        env.pop(key, None)
-    proc = subprocess.run(["git", *args], cwd=cwd, env=env, check=False, capture_output=True)
-    if proc.returncode != 0:
-        err = proc.stderr.decode("utf-8", errors="replace").strip()
-        raise RuntimeError(f"git {' '.join(args)} failed: {err}")
-    return proc.stdout
 
 
 def _initial_gh_state() -> dict[str, Any]:
@@ -268,8 +242,8 @@ def create_fixture_workspace(work_dir: Path, *, repo_root: Path = REPO_ROOT) -> 
     for directory in (work_dir, repo_dir, origin_dir, bin_dir, state_dir, gh_config_dir):
         directory.mkdir(parents=True, exist_ok=True)
 
-    _git(origin_dir, "init", "--bare", "-b", "main")
-    _git(repo_dir, "init", "-b", "main")
+    run_git(origin_dir, "init", "--bare", "-b", "main")
+    run_git(repo_dir, "init", "-b", "main")
     for key, val in (
         ("user.name", "Example Maintainer"),
         ("user.email", "example@example.com"),
@@ -278,14 +252,9 @@ def create_fixture_workspace(work_dir: Path, *, repo_root: Path = REPO_ROOT) -> 
         ("core.hooksPath", ".git/hooks"),
         ("push.autoSetupRemote", "true"),
     ):
-        _git(repo_dir, "config", key, val)
+        run_git(repo_dir, "config", key, val)
 
-    extract_kw: dict[str, Any] = {"filter": "tar"} if hasattr(tarfile, "tar_filter") else {}
-    with tarfile.open(fileobj=io.BytesIO(_git(repo_root, "archive", "HEAD", "--", "kit"))) as tar:
-        for member in tar.getmembers():
-            if member.name != "kit" and member.name.startswith("kit/"):
-                member.name = member.name.removeprefix("kit/")
-                tar.extract(member, repo_dir, **extract_kw)
+    export_committed_kit(repo_dir, repo_root=repo_root)
 
     agents_md = repo_dir / "AGENTS.md"
     text = agents_md.read_text(encoding="utf-8")
@@ -300,10 +269,10 @@ def create_fixture_workspace(work_dir: Path, *, repo_root: Path = REPO_ROOT) -> 
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
 
-    _git(repo_dir, "add", "-A")
-    _git(repo_dir, "commit", "-m", "Initial fixture kit project")
-    _git(repo_dir, "remote", "add", "origin", str(origin_dir))
-    _git(repo_dir, "push", "-u", "origin", "main")
+    run_git(repo_dir, "add", "-A")
+    run_git(repo_dir, "commit", "-m", "Initial fixture kit project")
+    run_git(repo_dir, "remote", "add", "origin", str(origin_dir))
+    run_git(repo_dir, "push", "-u", "origin", "main")
 
     _atomic_write_text(
         state_dir / "gh_state.json",
@@ -312,7 +281,9 @@ def create_fixture_workspace(work_dir: Path, *, repo_root: Path = REPO_ROOT) -> 
     shim = bin_dir / "gh"
     shim.write_text(
         "#!/bin/sh\n"
-        f"exec {shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve()))} "
+        f"PYTHONPATH={shlex.quote(str(REPO_ROOT))}\n"
+        "export PYTHONPATH\n"
+        f"exec {shlex.quote(sys.executable)} -P -m tests._agent_harness "
         f'--gh-shim {shlex.quote(str(state_dir))} "$@"\n',
         encoding="utf-8",
     )
@@ -364,7 +335,7 @@ def build_agent_env(workspace: FixtureWorkspace) -> dict[str, str]:
     env["GH_TOKEN"] = DISABLED_GH_TOKEN
     env["GITHUB_TOKEN"] = DISABLED_GH_TOKEN
     for key in (
-        *_GIT_REPO_ENV_VARS,
+        *GIT_REPO_ENV_VARS,
         "GH_ENTERPRISE_TOKEN",
         "GITHUB_ENTERPRISE_TOKEN",
         "CLAUDECODE",
@@ -625,12 +596,7 @@ def _handle_gh_item(
         body = _body_opt(vals, stdin_text)
         if body is None:
             return 1, "", "fake gh shim: pr create requires --body or --body-file\n"
-        branch_proc = subprocess.run(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
+        branch_proc = run_git(Path.cwd(), "rev-parse", "--abbrev-ref", "HEAD", check=False)
         next_num = max((r["number"] for r in state["issues"] + state["prs"]), default=0) + 1
         pr = {
             "number": next_num,
