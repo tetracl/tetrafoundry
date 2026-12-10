@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from refinery.registry import RegistryError, load_projects
 from refinery.summary import parse_summary
 
 
@@ -63,6 +65,13 @@ def _read_source(source: str) -> str:
     return Path(source).read_text(encoding="utf-8-sig")
 
 
+def _resolve_vault() -> Path:
+    raw = os.environ.get("REFINERY_VAULT", "").strip()
+    if not raw:
+        raise RegistryError("REFINERY_VAULT is not set")
+    return Path(os.path.expanduser(raw))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point for the tf-refinery CLI."""
     parser = build_parser()
@@ -76,8 +85,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = parse_summary(text)
         print(json.dumps(result, indent=2, ensure_ascii=True))
         return 0
+    if args.command == "projects":
+        try:
+            vault = _resolve_vault()
+            result = load_projects(vault, machine=args.machine)
+        except RegistryError as exc:
+            print(f"tf-refinery projects: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(result, indent=2, ensure_ascii=True))
+        return 0
     pending = {
-        ("projects", None): "M2.T1",
         ("collect", "github"): "M2.T2",
         ("check-claims", None): "M2.T4",
         ("note", "write"): "M2.T5",
