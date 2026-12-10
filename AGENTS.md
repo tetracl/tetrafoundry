@@ -142,9 +142,10 @@ A change of behaviour here stops the task; ask first.
 
 | Path | What must not change | Check |
 | --- | --- | --- |
-| `kit/` | Any change: it reaches every project that copies the kit | A `CHANGELOG.md` entry under "Unreleased" in the same pull request |
-| `LICENSE`, `LICENSE-KIT` | The licences | None: the maintainer changes them |
-| `.agents/`, `.claude/`, kit-derived sections of `AGENTS.md` | The pinned workflow (rule 13) | Same as `kit/` of the version in the comment at the top |
+| `kit/` | Any change: it reaches every project that copies the kit | `tests/test_kit_consistency.py` (`CHANGELOG.md` entry under "Unreleased" or matching release bump) |
+| `kit/AGENTS.md` version comment, `CITATION.cff` version | Must name the same version, equal to the newest released heading in `CHANGELOG.md` | `tests/test_kit_consistency.py::test_kit_version_alignment_live` |
+| `LICENSE`, `LICENSE-KIT` | The licences | `tests/test_repo_checks.py::test_license_checksums_live` (SHA-256 checksums) |
+| `.agents/`, `.claude/`, kit-derived sections of `AGENTS.md` | The pinned workflow (rule 13) | `tests/test_pinned_copy.py::test_m1_pinned_copy_matches_tag` (same as `kit/` at the tag in the root version comment) |
 
 ## Lessons
 

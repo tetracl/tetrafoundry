@@ -236,6 +236,24 @@ def test_html_comments_do_not_match_headings() -> None:
     assert result["problems"] == []
 
 
+def test_html_comments_inside_sections_stripped() -> None:
+    comment_only = _summary(
+        achieved="<!-- TODO -->",
+        approach="<!--\nplaceholder\n-->",
+        tried=f"None.\n<!-- {'x' * 700} -->",
+        issues="```html\n<!-- kept inside fence -->\n```",
+    )
+    result = parse_summary(comment_only)
+    assert result["sections"]["achieved"] == ""
+    assert result["sections"]["approach"] == ""
+    assert result["sections"]["tried"] == "None."
+    assert "<!-- kept inside fence -->" in (result["sections"]["issues"] or "")
+    assert result["problems"] == [
+        {"section": "achieved", "kind": "empty"},
+        {"section": "approach", "kind": "empty"},
+    ]
+
+
 def test_agent_session_footer_stripped() -> None:
     with_footer = _summary(issues=f"None.\n\n{AGENT_SESSION_FOOTER}")
     res = parse_summary(with_footer)

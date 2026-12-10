@@ -197,6 +197,7 @@ for each task.
 | "Review pull request 12." | A review by fresh read-only reviewers, on its own |
 | "Run the gate for M1." | Evidence, two independent review passes, a review record, and a triage with you |
 | "Draft an ADR for ..." | An ADR with options as a pull request; affected tasks are marked blocked until you decide |
+| "Explore ...", "Look into ..." | Exploratory work outside a milestone, tracked in an `exploration` issue closed with a K1 summary |
 
 When the agent stops and asks, answer in the session. A design question is
 recorded with your answer word for word.
@@ -242,6 +243,9 @@ This repository:
 | `WORKFLOW.md` | This file |
 | `CHANGELOG.md` | What changed in each kit version |
 | `proposals/` | Proposed extensions and larger changes, discussed before they are built |
+| `extensions/` | Optional extensions shipped alongside the kit (first: Refinery in `extensions/refinery/`) |
+| `tests/` | Repository checks for the kit, protected paths, and milestone agent harness |
+| `pyproject.toml`, `uv.lock` | Python workspace configuration and lockfile for repository checks and extensions |
 | `LICENSE` | MIT, for the repository |
 | `LICENSE-KIT` | MIT No Attribution, for `kit/`: projects copy the kit without a licence notice, and the kit brings no licence file into a project |
 | `CITATION.cff` | How to cite tetrafoundry |
@@ -311,7 +315,7 @@ been through a full milestone on a real project.
 
 To release, on the main branch: move the entries under "Unreleased" in
 `CHANGELOG.md` to a new version heading, set the same version in the comment
-in `kit/AGENTS.md` and in `CITATION.cff`, commit, then
+in `kit/AGENTS.md`, in `CITATION.cff`, and in `README.md`, commit, then
 
     git tag -a v<version> -m "tetrafoundry kit v<version>"
     git push origin v<version>

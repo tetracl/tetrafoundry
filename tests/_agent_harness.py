@@ -155,17 +155,6 @@ _VALUE_FLAGS: frozenset[str] = frozenset(
 
 _UNSUPPORTED_FLAGS: frozenset[str] = frozenset({"--jq", "-q", "--template", "--search", "-S"})
 
-_CLAUDE_ALLOWED_TOOLS: tuple[str, ...] = (
-    "Read",
-    "Edit",
-    "Write",
-    "Glob",
-    "Grep",
-    "Bash(git *)",
-    "Bash(gh *)",
-    "Bash(python3 *)",
-)
-
 _GIT_REPO_ENV_VARS: tuple[str, ...] = (
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -343,10 +332,7 @@ def build_agent_command(agent: AgentName, prompt: str = DEFAULT_PROMPT) -> list[
     if agent == "claude":
         return [
             "claude",
-            "--permission-mode",
-            "dontAsk",
-            "--allowedTools",
-            *_CLAUDE_ALLOWED_TOOLS,
+            "--dangerously-skip-permissions",
             "--setting-sources",
             "project",
             "--strict-mcp-config",

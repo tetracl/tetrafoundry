@@ -6,6 +6,12 @@ the rules in [WORKFLOW.md](WORKFLOW.md#versions-and-releases).
 
 ## Unreleased
 
+### Fixed
+
+- Narrowed the K1 numbers check in `review/references/fidelity.md` to
+  `What was achieved` so it matches design §5 and `implement-task`. To adopt
+  this change, projects copy `.agents/` from the release.
+
 ## 0.2.0
 
 ### Added
