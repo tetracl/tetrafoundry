@@ -19,7 +19,6 @@ class DistillInputError(ValueError):
 def distill_candidates(
     candidates_doc: dict[str, Any],
     facts: Sequence[dict[str, Any]],
-    records: dict[str, Any] | None = None,
     *,
     base_dir: Path | None = None,
 ) -> dict[str, Any]:

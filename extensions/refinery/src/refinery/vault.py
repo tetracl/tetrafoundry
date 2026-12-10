@@ -10,11 +10,11 @@ SCHEMA = "refinery.write/1"
 
 
 class VaultInputError(ValueError):
-    """Raised when vault writer arguments or inputs are invalid."""
+    """Raised when vault writer arguments or inputs are invalid (exit code 2)."""
 
 
-class VaultSafetyError(PermissionError):
-    """Raised when a write is refused for safety (exit code 3)."""
+class VaultSafetyError(Exception):
+    """Raised when a write is refused for safety (exit code 3; not an OSError)."""
 
 
 class VaultConflictError(RuntimeError):
@@ -30,7 +30,11 @@ def write_note(
     state_dir: Path | None = None,
     before_write: Callable[[Path], None] | None = None,
 ) -> dict[str, Any]:
-    """Write ``content`` into a marked generated region inside ``<vault>/Refinery/``."""
+    """Write ``content`` into a region under ``<vault>/Refinery/``.
+
+    ``state_dir`` defaults to ``REFINERY_STATE_DIR`` or XDG state dir. ``before_write`` runs once
+    with the resolved note path after the initial read and before the pre-write re-read check.
+    """
     raise NotImplementedError("write_note is implemented in M2.T5")
 
 
