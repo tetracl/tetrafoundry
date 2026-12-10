@@ -172,10 +172,10 @@ Parser, in Refinery:
   - **Duplicate headings:** a duplicate K1 heading closes the active section
     and is ignored; the first occurrence is kept and no `duplicate` problem
     kind is added.
-  - **Trailing agent-session footer:** after stripping non-fenced HTML comments
-    and trailing blank lines, a final standalone non-fenced
-    `*Posted by an agent session.*` line is stripped before trimming and before
-    `empty` / `too_long` checks.
+  - **Agent-session footer and trailing attribution (ADR-0002):** a standalone
+    `*Posted by an agent session.*` line outside fenced code blocks and HTML
+    comments ends the current K1 section, so neither the footer nor trailing
+    attribution lines after it are captured in the section body.
   - **Non-summary PR and exploration sections:** other description or closing
     comment parts appear before the four summary sections, or each under its
     own ATX heading, so no plain text follows a summary section except the
