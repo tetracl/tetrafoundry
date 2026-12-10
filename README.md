@@ -17,7 +17,7 @@ is a recorded decision. Nothing to install.
 | [CHANGELOG.md](CHANGELOG.md) | Kit versions |
 | [`proposals/`](proposals/) | Proposed extensions, for example [0001: Refinery](proposals/0001-refinery.md) |
 
-Status: version 0.1.0. The workflow has not yet been run through a full
+Status: version 0.2.0. The workflow has not yet been run through a full
 milestone on a real project; 1.0.0 follows once it has.
 
 Licence: MIT for the repository, MIT No Attribution for the kit, so that

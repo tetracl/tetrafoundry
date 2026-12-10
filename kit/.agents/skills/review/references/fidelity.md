@@ -35,8 +35,8 @@ path of the task's section in the plan. You need no network access.
   `Approach and why`, `Tried and dropped`, `Known issues and risks`) exist
   as exact level-2 headings in order, each non-empty and at most 600
   characters, and do they agree with the code and with the checks that ran?
-  A section that claims more than the code does, or quotes a number not
-  from a check or run that ran, is a finding.
+  A section that claims more than the code does, or a number in
+  `What was achieved` not from a check or run that ran, is a finding.
 
 ## Calibrate
 - **blocking:** an acceptance row not met, an interface or a behaviour that

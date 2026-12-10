@@ -22,6 +22,7 @@ _ATX_HEADING_RE = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+.*|[ \t]*)$")
 _BLOCKQUOTE_PREFIX_RE = re.compile(r"^ {0,3}>[ \t]?")
 _LIST_MARKER_PREFIX_RE = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+")
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 
 
 def _leading_indent(text: str) -> int:
@@ -109,14 +110,37 @@ def _longest_in_order(indices: list[int]) -> set[int]:
     return set(best)
 
 
+def _strip_html_comments(lines: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
+    """Strip HTML comments outside fenced code blocks, preserving fenced lines verbatim."""
+    cleaned: list[tuple[str, bool]] = []
+    plain_buf: list[str] = []
+
+    def _flush_plain() -> None:
+        if not plain_buf:
+            return
+        stripped_text = _HTML_COMMENT_RE.sub("", "\n".join(plain_buf))
+        cleaned.extend((line, False) for line in stripped_text.split("\n"))
+        plain_buf.clear()
+
+    for line, in_fence in lines:
+        if in_fence:
+            _flush_plain()
+            cleaned.append((line, True))
+        else:
+            plain_buf.append(line)
+    _flush_plain()
+    return cleaned
+
+
 def _clean_section_body(lines: list[tuple[str, bool]]) -> str:
-    """Trim section body lines and drop a trailing standalone agent-session footer."""
-    end = len(lines)
-    while end > 0 and not lines[end - 1][0].strip():
+    """Strip non-fenced HTML comments, trim whitespace, and drop trailing agent footer."""
+    cleaned = _strip_html_comments(lines)
+    end = len(cleaned)
+    while end > 0 and not cleaned[end - 1][0].strip():
         end -= 1
-    if end > 0 and not lines[end - 1][1] and lines[end - 1][0].strip() == AGENT_SESSION_FOOTER:
+    if end > 0 and not cleaned[end - 1][1] and cleaned[end - 1][0].strip() == AGENT_SESSION_FOOTER:
         end -= 1
-    return "\n".join(line for line, _in_fence in lines[:end]).strip()
+    return "\n".join(line for line, _in_fence in cleaned[:end]).strip()
 
 
 def parse_summary(text: str) -> dict[str, Any]:

@@ -138,17 +138,7 @@ def test_build_agent_command_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyP
     """Agent commands match decided permission/isolation flags and env isolates gh and Rex."""
     assert harness.build_agent_command("claude", "Do task #2") == [
         "claude",
-        "--permission-mode",
-        "dontAsk",
-        "--allowedTools",
-        "Read",
-        "Edit",
-        "Write",
-        "Glob",
-        "Grep",
-        "Bash(git *)",
-        "Bash(gh *)",
-        "Bash(python3 *)",
+        "--dangerously-skip-permissions",
         "--setting-sources",
         "project",
         "--strict-mcp-config",
