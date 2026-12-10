@@ -4,24 +4,18 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 from tests._agent_harness import AgentName, run_implement_task_fixture
-
-
-def _tf_refinery_bin() -> str:
-    candidate = Path(sys.executable).parent / "tf-refinery"
-    assert candidate.is_file(), f"tf-refinery not installed in active environment: {candidate}"
-    return str(candidate)
+from tests._helpers import tf_refinery_bin
 
 
 @pytest.mark.milestone
 def test_m1_agent_implement_task_k1_summary(tmp_path: Path) -> None:
     """A10: Claude Code and Antigravity runs produce K1 summaries with no parse problems."""
-    exe = _tf_refinery_bin()
+    exe = tf_refinery_bin()
     for agent in ("claude", "agy"):
         name: AgentName = agent
         result = run_implement_task_fixture(name, tmp_path / name)
