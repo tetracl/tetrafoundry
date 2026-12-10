@@ -666,7 +666,9 @@ def _handle_gh_item(
 
 def _main(argv: list[str]) -> int:
     if len(argv) < 2 or argv[0] != "--gh-shim":
-        sys.stderr.write("Usage: _agent_harness.py --gh-shim <state-dir> <gh-args...>\n")
+        sys.stderr.write(
+            "Usage: python -m tests._agent_harness --gh-shim <state-dir> <gh-args...>\n"
+        )
         return 2
     rc, out, err = run_gh_shim(argv[2:], Path(argv[1]))
     sys.stdout.write(out)

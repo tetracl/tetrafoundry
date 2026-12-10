@@ -23,11 +23,33 @@ GIT_REPO_ENV_VARS: tuple[str, ...] = (
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 )
 
+_GIT_CONFIG_OVERRIDE_VARS: tuple[str, ...] = (
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+)
+
+
+class GitError(subprocess.CalledProcessError):
+    """CalledProcessError whose message includes captured git stderr."""
+
+    def __str__(self) -> str:
+        base = super().__str__()
+        if not self.stderr:
+            return base
+        err = (
+            self.stderr.decode("utf-8", errors="replace").strip()
+            if isinstance(self.stderr, bytes)
+            else self.stderr.strip()
+        )
+        return f"{base}\n{err}" if err else base
+
 
 def git_env(base_env: Mapping[str, str] | None = None) -> dict[str, str]:
     """Return an isolated environment for running git against a specific repository."""
     env = dict(os.environ if base_env is None else base_env)
-    for key in GIT_REPO_ENV_VARS:
+    for key in (*GIT_REPO_ENV_VARS, *_GIT_CONFIG_OVERRIDE_VARS):
+        env.pop(key, None)
+    for key in [k for k in env if k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))]:
         env.pop(key, None)
     env["GIT_CONFIG_GLOBAL"] = "/dev/null"
     env["GIT_CONFIG_NOSYSTEM"] = "1"
@@ -60,14 +82,17 @@ def run_git(
     text: bool = True,
 ) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]:
     """Run git in ``cwd`` with isolated repository and config environment variables."""
-    return subprocess.run(
+    proc = subprocess.run(
         ["git", *args],
         cwd=cwd,
         env=git_env(),
-        check=check,
+        check=False,
         capture_output=True,
         text=text,
     )
+    if check and proc.returncode != 0:
+        raise GitError(proc.returncode, proc.args, output=proc.stdout, stderr=proc.stderr)
+    return proc
 
 
 def extract_git_archive(
@@ -78,7 +103,11 @@ def extract_git_archive(
     *,
     strip_prefix: str = "",
 ) -> None:
-    """Extract committed paths from ``git archive <ref> -- <paths...>`` into ``dest``."""
+    """Extract committed paths from ``git archive <ref> -- <paths...>`` into ``dest``.
+
+    When ``strip_prefix`` is non-empty, only archive entries under ``<strip_prefix>/`` are
+    extracted (with that prefix removed); entries outside the prefix are skipped.
+    """
     proc = run_git(repo_root, "archive", ref, "--", *paths, text=False)
     dest.mkdir(parents=True, exist_ok=True)
     extract_kw: dict[str, Any] = {"filter": "tar"} if hasattr(tarfile, "tar_filter") else {}

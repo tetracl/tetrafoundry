@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -11,18 +12,25 @@ import pytest
 from tests._helpers import (
     GIT_REPO_ENV_VARS,
     REPO_ROOT,
+    GitError,
     export_committed_kit,
     extract_git_archive,
     git_env,
     run_git,
     tf_refinery_bin,
 )
-from tests._repo_checks import check_pinned_copy
+from tests._repo_checks import check_kit_changelog_consistency
 
 
 def test_git_env_clears_repo_vars_and_sets_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
-    """git_env clears all six repo-override vars and sets config/prompt isolation."""
-    for key in GIT_REPO_ENV_VARS:
+    """git_env clears repo/config override vars and sets config/prompt isolation."""
+    for key in (
+        *GIT_REPO_ENV_VARS,
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_KEY_0",
+        "GIT_CONFIG_VALUE_0",
+    ):
         monkeypatch.setenv(key, f"/nonexistent/{key}")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/tmp/user-gitconfig")
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "0")
@@ -36,6 +44,10 @@ def test_git_env_clears_repo_vars_and_sets_isolation(monkeypatch: pytest.MonkeyP
         "GIT_COMMON_DIR",
         "GIT_OBJECT_DIRECTORY",
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_KEY_0",
+        "GIT_CONFIG_VALUE_0",
     ):
         assert key not in env
     assert env["GIT_CONFIG_GLOBAL"] == "/dev/null"
@@ -46,15 +58,25 @@ def test_git_env_clears_repo_vars_and_sets_isolation(monkeypatch: pytest.MonkeyP
 def test_run_git_isolates_from_outer_git_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """run_git ignores outer GIT_* repo overrides and supports text/bytes and check=False."""
+    """run_git ignores outer GIT_* vars, surfaces stderr on errors, and isolates checks."""
     for key in GIT_REPO_ENV_VARS:
         monkeypatch.setenv(key, str(tmp_path / f"bogus_{key}"))
 
     repo = tmp_path / "repo"
     repo.mkdir()
     run_git(repo, "init")
+    run_git(repo, "config", "user.email", "test@example.invalid")
+    run_git(repo, "config", "user.name", "Test User")
+    (repo / "README.md").write_text("# Fixture\n", encoding="utf-8")
+    run_git(repo, "add", "README.md")
+    run_git(repo, "commit", "-m", "base")
+    base_sha = run_git(repo, "rev-parse", "HEAD").stdout.strip()
+
     top = run_git(repo, "rev-parse", "--show-toplevel").stdout.strip()
     assert Path(top).resolve() == repo.resolve()
+    assert Path(run_git(REPO_ROOT, "rev-parse", "--show-toplevel").stdout.strip()).resolve() == (
+        REPO_ROOT.resolve()
+    )
 
     raw = run_git(repo, "rev-parse", "--is-inside-work-tree", text=False).stdout
     assert isinstance(raw, bytes)
@@ -63,7 +85,12 @@ def test_run_git_isolates_from_outer_git_env(
     missing = run_git(repo, "rev-parse", "--verify", "refs/heads/does-not-exist", check=False)
     assert missing.returncode != 0
 
-    assert check_pinned_copy(REPO_ROOT) == []
+    with pytest.raises((GitError, subprocess.CalledProcessError)) as exc_info:
+        run_git(repo, "rev-parse", "--verify", "refs/heads/does-not-exist")
+    assert isinstance(exc_info.value, GitError)
+    assert "Needed a single revision" in str(exc_info.value)
+
+    assert check_kit_changelog_consistency(repo, base_ref=base_sha, head_ref="HEAD") == []
 
 
 def test_export_committed_kit_and_extract_git_archive(

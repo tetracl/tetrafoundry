@@ -34,7 +34,7 @@ def test_m1_agents_checks_tiers() -> None:
 def test_m1_agents_checks_tiers_run() -> None:
     """A1 (milestone): quick and full tiers in root AGENTS.md exit 0."""
     if os.environ.get(CHECKS_RECURSION_ENV) == "1":
-        return
+        pytest.skip("skipping nested check-tier run inside checks test")
 
     assert run_checks_tier(REPO_ROOT, "quick") == 0
     assert run_checks_tier(REPO_ROOT, "full") == 0
@@ -44,7 +44,7 @@ def test_agents_checks_tiers_fast_does_not_nest_and_run_is_milestone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """GA1: fast tier check does not invoke run_checks_tier; nested tier runs are milestone-only."""
-    import tests.test_repo_checks as mod
+    mod = sys.modules[__name__]
 
     def _fail(*_args: object, **_kwargs: object) -> int:
         raise AssertionError("fast A1 test must not invoke run_checks_tier")
