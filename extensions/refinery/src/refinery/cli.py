@@ -21,6 +21,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="Parse a K1 summary from a file path or '-' for standard input.",
     )
     parse_cmd.add_argument("source", help="Path to a markdown file, or '-' for stdin.")
+
+    p_proj = subparsers.add_parser("projects", help="List projects resolved for a machine.")
+    p_proj.add_argument("--machine", default=None, help="Machine name from Deployment.md.")
+
+    p_col = subparsers.add_parser("collect", help="Collect records from external sources.")
+    p_gh = p_col.add_subparsers(dest="collect_command", required=True).add_parser(
+        "github", help="Collect GitHub task records."
+    )
+    p_gh.add_argument("--project", required=True, help="Registered project name.")
+    p_gh.add_argument("--since", default=None, help="UTC ISO-8601 cutoff timestamp.")
+
+    p_claims = subparsers.add_parser("check-claims", help="Check claims in a draft markdown file.")
+    p_claims.add_argument("draft", help="Path to the draft markdown file.")
+    p_claims.add_argument("--facts", action="extend", nargs="+", required=True, help="Fact files.")
+    p_claims.add_argument("--records", default=None, help="Optional refinery.records/1 file.")
+
+    p_note = subparsers.add_parser("note", help="Write notes and SVG attachments to the vault.")
+    note_sub = p_note.add_subparsers(dest="note_command", required=True)
+    p_nw = note_sub.add_parser("write", help="Write a generated region into a vault note.")
+    p_nw.add_argument("path", help="Relative path under <vault>/Refinery/.")
+    p_nw.add_argument("--region", required=True, help="Generated region name.")
+    p_nw.add_argument("content", help="Path to the region content file.")
+    p_na = note_sub.add_parser("attach", help="Copy an SVG attachment into the vault.")
+    p_na.add_argument("path", help="Relative path under <vault>/Refinery/.")
+    p_na.add_argument("svg", help="Path to the source .svg file.")
+
+    p_dist = subparsers.add_parser("distill", help="Route candidates into main, appendix, dropped.")
+    p_dist.add_argument("candidates", help="Path to a refinery.candidates/1 JSON file.")
+    p_dist.add_argument("--facts", action="extend", nargs="+", required=True, help="Fact files.")
     return parser
 
 
@@ -47,4 +76,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = parse_summary(text)
         print(json.dumps(result, indent=2, ensure_ascii=True))
         return 0
+    pending = {
+        ("projects", None): "M2.T1",
+        ("collect", "github"): "M2.T2",
+        ("check-claims", None): "M2.T4",
+        ("note", "write"): "M2.T5",
+        ("note", "attach"): "M2.T5",
+        ("distill", None): "M2.T6",
+    }
+    subcmd = getattr(args, "collect_command", None) or getattr(args, "note_command", None)
+    task = pending.get((args.command, subcmd))
+    if task is not None:
+        name = f"{args.command} {subcmd}" if subcmd else args.command
+        print(f"tf-refinery {name} is implemented in {task}", file=sys.stderr)
+        return 1
     return 2
