@@ -151,6 +151,35 @@ Parser, in Refinery:
   number from a run cites its run (`run:<run_id>`, section 7).
 - The parser matches headings exactly. Heading text in another case, at
   another level or in another order is reported as missing. It never guesses.
+- Detailed `refinery.summary/1` parsing and layout rules (ADR-0001):
+  - **Strict literal heading syntax:** a K1 heading must be the exact literal
+    line `## <title>`, ignoring only trailing spaces and tabs (no leading
+    indentation, extra internal spaces, trailing `#`, or punctuation).
+  - **Section termination:** any ATX heading (`#`–`######`, up to 3 leading
+    spaces) outside fenced code blocks and HTML comments ends the current K1
+    section; subheadings do not appear inside a K1 section body.
+  - **Fenced code blocks and HTML comments:** lines inside fenced code blocks
+    (`` ``` `` or `~~~`, including list/blockquote-prefixed fences) and HTML
+    comments (`<!-- ... -->`) are ignored for heading detection. Non-fenced
+    HTML comments inside a K1 section body are stripped before trimming and
+    before `empty` / 600-character `too_long` checks; fenced lines are kept
+    verbatim.
+  - **Out-of-order headings:** when present K1 headings appear out of canonical
+    order, the parser keeps the longest strictly increasing subsequence in
+    canonical order (breaking equal-length ties by the lexicographically
+    smallest tuple of canonical indices) and reports only headings outside that
+    subsequence as `missing`.
+  - **Duplicate headings:** a duplicate K1 heading closes the active section
+    and is ignored; the first occurrence is kept and no `duplicate` problem
+    kind is added.
+  - **Trailing agent-session footer:** after stripping non-fenced HTML comments
+    and trailing blank lines, a final standalone non-fenced
+    `*Posted by an agent session.*` line is stripped before trimming and before
+    `empty` / `too_long` checks.
+  - **Non-summary PR and exploration sections:** other description or closing
+    comment parts appear before the four summary sections, or each under its
+    own ATX heading, so no plain text follows a summary section except the
+    agent-session footer.
 - Kit version: K1 and K3 together make kit 0.2.0.
 - A kit consistency test checks that the four headings appear in
   `implement-task/SKILL.md`, that the fidelity brief names them, and that the

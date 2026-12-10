@@ -1,6 +1,6 @@
 # ADR-0001: Codify refinery.summary/1 parsing rules in design section 5
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-10
 Decision issue: #28
 Raised by: M1 gate finding GA9 (`docs/reviews/M1.md`)
@@ -43,4 +43,6 @@ Accept **Option 2**. All seven rules were explicitly decided by the maintainer d
 
 ## Decision
 
-*Pending maintainer decision.*
+Accepted (Option 2), 2026-12-10, said to the agent in a session:
+
+> "ADR1-4 accepted as recommended."
