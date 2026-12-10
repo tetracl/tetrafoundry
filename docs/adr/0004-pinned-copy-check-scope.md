@@ -1,6 +1,6 @@
 # ADR-0004: Clarify pinned-copy check scope in design section 4
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-10
 Decision issue: #28
 Raised by: M1 gate finding GA11 (`docs/reviews/M1.md`)
@@ -50,4 +50,6 @@ Accept **Option 3**. Because agents routinely edit root `AGENTS.md` for project 
 
 ## Decision
 
-*Pending maintainer decision.*
+Accepted (Option 3), 2026-12-10, said to the agent in a session:
+
+> "ADR1-4 accepted as recommended."
