@@ -55,11 +55,12 @@ def test_m2_note_write_outside_refinery_exits_3(tmp_path: Path) -> None:
     outside = vault / "Outside.md"
     outside.write_text("User private note.\n", encoding="utf-8")
     (vault / "Refinery" / "escape.md").symlink_to("../Outside.md")
+    (vault / "Refinery" / "out").symlink_to("..", target_is_directory=True)
     content = tmp_path / "content.md"
     content.write_text("Generated text.\n", encoding="utf-8")
     before = _snapshot(vault)
 
-    for bad in ("../Outside.md", "../NewDir/outside.md", str(outside), "escape.md"):
+    for bad in ("../Outside.md", "../NewDir/outside.md", str(outside), "escape.md", "out/new.md"):
         proc = _write(vault, state_dir, bad, "body", content)
         assert proc.returncode == 3 and proc.stdout == "" and proc.stderr.strip() != ""
         assert _snapshot(vault) == before
@@ -75,6 +76,8 @@ def test_m2_note_write_preserves_outside_bytes(tmp_path: Path) -> None:
 
     second = _write(vault, state_dir, "Digests/example.md", "summary", v2)
     assert second.returncode == 0, second.stderr
+    assert json.loads(second.stdout)["edited"] is False
+    assert refinery_vault.load_feedback_items(state_dir) == []
     updated = note.read_bytes()
     assert updated[: len(prefix)] == prefix and updated[-len(suffix) :] == suffix
     middle = updated[len(prefix) : len(updated) - len(suffix)]

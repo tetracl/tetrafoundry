@@ -13,7 +13,7 @@ from tests._helpers import tf_refinery_bin
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "projects"
 INVALID_CASES = (
-    ("duplicate_name", "dup"),
+    ("duplicate_name", "twin-entry"),
     ("unknown_key", "extra-key"),
     ("malformed_repo", "bad-repo"),
     ("missing_role", "no-role"),
@@ -57,6 +57,6 @@ def test_m2_projects_invalid_exits_2() -> None:
         proc = _run(vault, "--machine", "laptop")
         assert proc.returncode == 2 and proc.stdout == "" and entry_name in proc.stderr.lower()
 
-    for cli_args, token in (((), "machine"), (("--machine", "unregistered"), "unregistered")):
+    for cli_args, token in (((), "machine"), (("--machine", "nosuch-machine"), "nosuch-machine")):
         proc = _run(valid_vault, *cli_args)
         assert proc.returncode == 2 and proc.stdout == "" and token in proc.stderr.lower()

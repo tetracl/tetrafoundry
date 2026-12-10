@@ -8,12 +8,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from refinery.claims import check_claims
-from refinery.collect import collect_github
-from refinery.distill import distill_candidates
-from refinery.registry import load_projects
 from refinery.summary import parse_summary
-from refinery.vault import attach_svg, write_note
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -81,22 +76,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = parse_summary(text)
         print(json.dumps(result, indent=2, ensure_ascii=True))
         return 0
-    try:
-        if args.command == "projects":
-            load_projects(Path(), machine=args.machine)
-        elif args.command == "collect" and args.collect_command == "github":
-            collect_github(Path(), args.project, since=args.since)
-        elif args.command == "check-claims":
-            check_claims("", [])
-        elif args.command == "note" and args.note_command == "write":
-            write_note(Path(), args.path, args.region, "")
-        elif args.command == "note" and args.note_command == "attach":
-            attach_svg(Path(), args.path, Path(args.svg))
-        elif args.command == "distill":
-            distill_candidates({}, [])
-        else:
-            return 2
-    except NotImplementedError as exc:
-        print(str(exc), file=sys.stderr)
+    pending = {
+        ("projects", None): "M2.T1",
+        ("collect", "github"): "M2.T2",
+        ("check-claims", None): "M2.T4",
+        ("note", "write"): "M2.T5",
+        ("note", "attach"): "M2.T5",
+        ("distill", None): "M2.T6",
+    }
+    subcmd = getattr(args, "collect_command", None) or getattr(args, "note_command", None)
+    task = pending.get((args.command, subcmd))
+    if task is not None:
+        name = f"{args.command} {subcmd}" if subcmd else args.command
+        print(f"tf-refinery {name} is implemented in {task}", file=sys.stderr)
         return 1
-    return 0
+    return 2

@@ -24,8 +24,9 @@ def _collect_json(cache_dir: Path, log_path: Path) -> dict[str, Any]:
     assert vault.is_dir() and (fake_bin / "gh").is_file() and os.access(fake_bin / "gh", os.X_OK)
     gh_cfg = cache_dir.parent / "gh_config"
     gh_cfg.mkdir(parents=True, exist_ok=True)
+    skip = {"GITHUB_TOKEN", "REFINERY_MACHINE"}
     env = {
-        **{k: v for k, v in os.environ.items() if not k.startswith("GH_") and k != "GITHUB_TOKEN"},
+        **{k: v for k, v in os.environ.items() if not k.startswith("GH_") and k not in skip},
         "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
         "REFINERY_VAULT": str(vault),
         "REFINERY_CACHE_DIR": str(cache_dir),
