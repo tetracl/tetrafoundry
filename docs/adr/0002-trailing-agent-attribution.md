@@ -1,6 +1,6 @@
 # ADR-0002: Handle trailing agent attribution after the agent-session footer
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-10
 Decision issue: #28
 Raised by: M1 gate finding GR6 (`docs/reviews/M1.md`)
@@ -53,4 +53,6 @@ Accept **Option 2**. Treating a standalone non-fenced, non-comment `*Posted by a
 
 ## Decision
 
-*Pending maintainer decision.*
+Accepted (Option 2), 2026-12-10, said to the agent in a session:
+
+> "ADR1-4 accepted as recommended."

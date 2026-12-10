@@ -151,6 +151,10 @@ Parser, in Refinery:
   number from a run cites its run (`run:<run_id>`, section 7).
 - The parser matches headings exactly. Heading text in another case, at
   another level or in another order is reported as missing. It never guesses.
+- A standalone `*Posted by an agent session.*` line outside fenced code blocks
+  and HTML comments ends the current K1 section, so neither the footer nor
+  trailing attribution lines after it are captured in the section body
+  (ADR-0002).
 - Kit version: K1 and K3 together make kit 0.2.0.
 - A kit consistency test checks that the four headings appear in
   `implement-task/SKILL.md`, that the fidelity brief names them, and that the
