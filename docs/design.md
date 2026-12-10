@@ -107,7 +107,7 @@ not in this repository.
 
 | Path | What must not change | Check |
 | --- | --- | --- |
-| `kit/` | Anything, without a matching entry under "Unreleased" in `CHANGELOG.md` | The kit consistency test of section 5 fails if a pull request changes `kit/` and not `CHANGELOG.md` |
+| `kit/` | Anything, without a matching entry under "Unreleased" in `CHANGELOG.md` or a matching release bump where `kit/AGENTS.md`, `CITATION.cff`, and a new non-empty top release heading in `CHANGELOG.md` all advance together to the same new version (ADR-0003) | The kit consistency test of section 5 fails if a pull request changes `kit/` without either a new entry under "Unreleased" or a matching release bump in `CHANGELOG.md`, `kit/AGENTS.md`, and `CITATION.cff` (ADR-0003) |
 | `kit/AGENTS.md` version comment, `CITATION.cff` version | That they name the same version, equal to the newest released heading in `CHANGELOG.md` | Kit consistency test (section 5) |
 | `LICENSE`, `LICENSE-KIT` | Their text | Checksums in the test suite |
 | Root `.agents/`, `.claude/`, kit-derived sections of root `AGENTS.md` | That they equal `kit/` of the release named in the root version comment | Pinned-copy test: `git diff <tag> -- kit/.agents` against the root `.agents` is empty |

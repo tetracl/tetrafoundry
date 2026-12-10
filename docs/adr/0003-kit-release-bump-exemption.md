@@ -1,6 +1,6 @@
 # ADR-0003: Document release-bump exemption in design section 4
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-10
 Decision issue: #28
 Raised by: M1 gate finding GA10 (`docs/reviews/M1.md`; related note GR8)
@@ -45,4 +45,6 @@ Accept **Option 2**. It resolves the direct contradiction between `docs/design.m
 
 ## Decision
 
-*Pending maintainer decision.*
+Accepted (Option 2), 2026-12-10, said to the agent in a session:
+
+> "ADR1-4 accepted as recommended."
