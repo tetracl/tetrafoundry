@@ -107,7 +107,7 @@ not in this repository.
 
 | Path | What must not change | Check |
 | --- | --- | --- |
-| `kit/` | Anything, without a matching entry under "Unreleased" in `CHANGELOG.md` | The kit consistency test of section 5 fails if a pull request changes `kit/` and not `CHANGELOG.md` |
+| `kit/` | Anything, without a matching entry under "Unreleased" in `CHANGELOG.md` or a matching release bump where `kit/AGENTS.md`, `CITATION.cff`, and a new non-empty top release heading in `CHANGELOG.md` all advance together to the same new version (ADR-0003) | The kit consistency test of section 5 fails if a pull request changes `kit/` without either a new entry under "Unreleased" or a matching release bump in `CHANGELOG.md`, `kit/AGENTS.md`, and `CITATION.cff` (ADR-0003) |
 | `kit/AGENTS.md` version comment, `CITATION.cff` version | That they name the same version, equal to the newest released heading in `CHANGELOG.md` | Kit consistency test (section 5) |
 | `LICENSE`, `LICENSE-KIT` | Their text | Checksums in the test suite |
 | Root `.agents/`, `.claude/`, `CLAUDE.md`, kit-derived sections of root `AGENTS.md` (ADR-0004) | That they equal `kit/` of the release named in the root version comment | Pinned-copy test verifies root `.agents/`, `.claude/skills/`, `CLAUDE.md`, and the kit-derived sections of root `AGENTS.md` against `kit/` at the tag in the root version comment (ADR-0004) |
@@ -151,6 +151,35 @@ Parser, in Refinery:
   number from a run cites its run (`run:<run_id>`, section 7).
 - The parser matches headings exactly. Heading text in another case, at
   another level or in another order is reported as missing. It never guesses.
+- Detailed `refinery.summary/1` parsing and layout rules (ADR-0001):
+  - **Strict literal heading syntax:** a K1 heading must be the exact literal
+    line `## <title>`, ignoring only trailing spaces and tabs (no leading
+    indentation, extra internal spaces, trailing `#`, or punctuation).
+  - **Section termination:** any ATX heading (`#`–`######`, up to 3 leading
+    spaces) outside fenced code blocks and HTML comments ends the current K1
+    section; subheadings do not appear inside a K1 section body.
+  - **Fenced code blocks and HTML comments:** lines inside fenced code blocks
+    (`` ``` `` or `~~~`, including list/blockquote-prefixed fences) and HTML
+    comments (`<!-- ... -->`) are ignored for heading detection. Non-fenced
+    HTML comments inside a K1 section body are stripped before trimming and
+    before `empty` / 600-character `too_long` checks; fenced lines are kept
+    verbatim.
+  - **Out-of-order headings:** when present K1 headings appear out of canonical
+    order, the parser keeps the longest strictly increasing subsequence in
+    canonical order (breaking equal-length ties by the lexicographically
+    smallest tuple of canonical indices) and reports only headings outside that
+    subsequence as `missing`.
+  - **Duplicate headings:** a duplicate K1 heading closes the active section
+    and is ignored; the first occurrence is kept and no `duplicate` problem
+    kind is added.
+  - **Agent-session footer and trailing attribution (ADR-0002):** a standalone
+    `*Posted by an agent session.*` line outside fenced code blocks and HTML
+    comments ends the current K1 section, so neither the footer nor trailing
+    attribution lines after it are captured in the section body.
+  - **Non-summary PR and exploration sections:** other description or closing
+    comment parts appear before the four summary sections, or each under its
+    own ATX heading, so no plain text follows a summary section except the
+    agent-session footer.
 - Kit version: K1 and K3 together make kit 0.2.0.
 - A kit consistency test checks that the four headings appear in
   `implement-task/SKILL.md`, that the fidelity brief names them, and that the
