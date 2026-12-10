@@ -213,8 +213,11 @@ def _validate_repo(value: Any, *, entry_label: str) -> str:
     return value
 
 
-def _expand_path(raw: str) -> str:
-    return str(Path(os.path.expanduser(raw)))
+def _expand_path(raw: str, *, context: str) -> str:
+    expanded = Path(os.path.expanduser(raw))
+    if not expanded.is_absolute():
+        raise RegistryError(f"{context}: path {raw!r} did not resolve to an absolute path")
+    return str(expanded)
 
 
 def load_deployment(vault: Path) -> dict[str, Any]:
@@ -241,33 +244,40 @@ def load_deployment(vault: Path) -> dict[str, Any]:
     for m_name, raw_cfg in raw_machines.items():
         _require_name(m_name, context=f"{label} 'machines'")
         m_ctx = f"{label} machine {m_name!r}"
-        cfg = _require_mapping(raw_cfg, context=m_ctx, allowed=ALLOWED_MACHINE_KEYS)
+        cfg = (
+            {}
+            if raw_cfg is None
+            else _require_mapping(raw_cfg, context=m_ctx, allowed=ALLOWED_MACHINE_KEYS)
+        )
+        raw_jobs = cfg.get("jobs")
         jobs = [
             _require_choice(j, ALLOWED_JOBS, context=f"{m_ctx} 'jobs'")
-            for j in _require_str_list(cfg.get("jobs", []), context=f"{m_ctx} 'jobs'")
+            for j in (
+                [] if raw_jobs is None else _require_str_list(raw_jobs, context=f"{m_ctx} 'jobs'")
+            )
         ]
         norm: dict[str, Any] = {"jobs": jobs}
         for opt_str in ("facts_dir", "site_dir"):
-            if opt_str in cfg:
+            if opt_str in cfg and cfg[opt_str] is not None:
                 norm[opt_str] = _require_str(cfg[opt_str], context=f"{m_ctx} '{opt_str}'")
-        if "facts_read" in cfg:
+        if "facts_read" in cfg and cfg["facts_read"] is not None:
             norm["facts_read"] = _require_str_list(
                 cfg["facts_read"], context=f"{m_ctx} 'facts_read'"
             )
         machines[m_name] = norm
 
     publish: dict[str, Any] = {}
-    if "publish" in data:
+    if data.get("publish") is not None:
         raw_pub = _require_mapping(
             data["publish"], context=f"{label} 'publish'", allowed=ALLOWED_PUBLISH_KEYS
         )
-        if "require" in raw_pub:
+        if raw_pub.get("require") is not None:
             publish["require"] = _require_str_list(
                 raw_pub["require"], context=f"{label} 'publish.require'"
             )
 
     schedule: dict[str, str] = {}
-    if "schedule" in data:
+    if data.get("schedule") is not None:
         for job, cron_expr in _require_mapping(
             data["schedule"], context=f"{label} 'schedule'"
         ).items():
@@ -286,11 +296,12 @@ def load_deployment(vault: Path) -> dict[str, Any]:
 
 
 def _validate_project_entry(raw: Any, index: int) -> dict[str, Any]:
-    entry_map = _require_mapping(raw, context=f"Refinery/Projects.md entry #{index}")
-    raw_name = entry_map.get("name")
+    if not isinstance(raw, dict):
+        raise RegistryError(f"Refinery/Projects.md entry #{index}: expected a mapping")
+    raw_name = raw.get("name")
     label = raw_name if isinstance(raw_name, str) and raw_name.strip() else f"entry #{index}"
     ctx = f"project {label!r}"
-    _require_mapping(entry_map, context=ctx, allowed=ALLOWED_PROJECT_KEYS)
+    entry_map = _require_mapping(raw, context=ctx, allowed=ALLOWED_PROJECT_KEYS)
 
     name = _require_name(raw_name, context=f"{ctx} 'name'")
     repo = _validate_repo(entry_map.get("repo"), entry_label=name)
@@ -300,7 +311,7 @@ def _validate_project_entry(raw: Any, index: int) -> dict[str, Any]:
     role = _require_choice(entry_map["role"], ALLOWED_ROLES, context=f"project {name!r} 'role'")
 
     paths: dict[str, str] = {}
-    if "path" in entry_map:
+    if entry_map.get("path") is not None:
         for m_name, raw_path in _require_mapping(
             entry_map["path"], context=f"project {name!r} 'path'"
         ).items():
@@ -308,15 +319,18 @@ def _validate_project_entry(raw: Any, index: int) -> dict[str, Any]:
             paths[m_name] = _require_str(raw_path, context=f"project {name!r} 'path.{m_name}'")
 
     runs: dict[str, list[str]] = {}
-    if "runs" in entry_map:
+    if entry_map.get("runs") is not None:
         for m_name, raw_dirs in _require_mapping(
             entry_map["runs"], context=f"project {name!r} 'runs'"
         ).items():
             _require_name(m_name, context=f"project {name!r} 'runs'")
             runs[m_name] = _require_str_list(raw_dirs, context=f"project {name!r} 'runs.{m_name}'")
 
-    key_metrics = _require_str_list(
-        entry_map.get("key_metrics", []), context=f"project {name!r} 'key_metrics'"
+    raw_metrics = entry_map.get("key_metrics")
+    key_metrics = (
+        []
+        if raw_metrics is None
+        else _require_str_list(raw_metrics, context=f"project {name!r} 'key_metrics'")
     )
     site = _require_choice(
         entry_map.get("site", "off"), ALLOWED_SITES, context=f"project {name!r} 'site'"
@@ -369,18 +383,36 @@ def load_projects(vault: Path, machine: str | None = None) -> dict[str, Any]:
 
     vault_path = Path(vault)
     deployment = load_deployment(vault_path)
-    if selected not in deployment["machines"]:
+    declared_machines = deployment["machines"]
+    if selected not in declared_machines:
         raise RegistryError(f"machine {selected!r} is not declared in Refinery/Deployment.md")
 
-    resolved = [
-        {
-            **entry,
-            "path": _expand_path(entry["path"][selected]) if selected in entry["path"] else None,
-            "key_metrics": list(entry["key_metrics"]),
-            "runs": [_expand_path(p) for p in entry["runs"].get(selected, [])],
-        }
-        for entry in _load_project_entries(vault_path)
-    ]
+    resolved: list[dict[str, Any]] = []
+    for entry in _load_project_entries(vault_path):
+        name = entry["name"]
+        for field in ("path", "runs"):
+            for m_name in entry[field]:
+                if m_name not in declared_machines:
+                    raise RegistryError(
+                        f"project {name!r}: undeclared machine {m_name!r} in '{field}'"
+                    )
+        resolved_path = (
+            _expand_path(entry["path"][selected], context=f"project {name!r} 'path.{selected}'")
+            if selected in entry["path"]
+            else None
+        )
+        resolved_runs = [
+            _expand_path(p, context=f"project {name!r} 'runs.{selected}'")
+            for p in entry["runs"].get(selected, [])
+        ]
+        resolved.append(
+            {
+                **entry,
+                "path": resolved_path,
+                "key_metrics": list(entry["key_metrics"]),
+                "runs": resolved_runs,
+            }
+        )
     return {"schema": SCHEMA, "machine": selected, "projects": resolved}
 
 

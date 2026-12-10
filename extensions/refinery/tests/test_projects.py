@@ -160,8 +160,14 @@ def test_defaults_empty_list_and_tilde_fence(tmp_path: Path) -> None:
         ("name: ok-name\n  repo: owner/x\n  role: maintainer\n  digest: 1", "ok-name"),
         ("name: ok-name\n  repo: owner/x\n  role: maintainer\n  github_writes: all", "ok-name"),
         ("name: ok-name\n  repo: owner/x\n  role: maintainer\n  path: ~/bare", "ok-name"),
+        ("name: ok-name\n  repo: owner/x\n  role: maintainer\n  path:\n    laptpo: ~/x", "laptpo"),
+        (
+            "name: ok-name\n  repo: owner/x\n  role: maintainer\n  path:\n    laptop: rel/dir",
+            "absolute",
+        ),
         ("name: ok-name\n  repo: owner/x\n  role: maintainer\n  runs:\n    laptop: ~/x", "ok-name"),
         ("name: ok-name\n  repo: owner/x\n  role: maintainer\n  key_metrics: time_s", "ok-name"),
+        ("name: ok-name\n  repo: owner/x\n  role: maintainer\n  true: 1", "ok-name"),
         ("name: dup-key\n  repo: owner/x\n  role: maintainer\n  role: follower", "duplicate"),
         ("name: !!python/object/apply:os.system ['echo']\n  repo: o/r\n  role: follower", "yaml"),
         (
@@ -215,14 +221,33 @@ def test_markdown_fence_extraction(tmp_path: Path) -> None:
     vault = _make_vault(tmp_path / "ok", deployment_md=_MINIMAL_DEPLOY, projects_md=md_with_noise)
     assert [p["name"] for p in load_projects(vault, machine="laptop")["projects"]] == ["real-proj"]
 
-    for name, bad_md in (
-        ("none", "# Projects\nNo yaml block.\n"),
-        ("two", "```yaml\n[]\n```\n```yaml\n[]\n```\n"),
-        ("unclosed", "```yaml\n- name: unclosed\n"),
+    for name, bad_md, pattern in (
+        ("none", "# Projects\nNo yaml block.\n", "found 0"),
+        ("two", "```yaml\n[]\n```\n```yaml\n[]\n```\n", "found 2"),
+        (
+            "unclosed",
+            "```yaml\n- name: unclosed\n  repo: owner/u\n  role: maintainer\n",
+            "unclosed",
+        ),
     ):
         bad = _make_vault(tmp_path / name, deployment_md=_MINIMAL_DEPLOY, projects_md=bad_md)
-        with pytest.raises(RegistryError):
+        with pytest.raises(RegistryError, match=pattern):
             load_projects(bad, machine="laptop")
+
+
+def test_null_optional_keys_accepted(tmp_path: Path) -> None:
+    deploy = (
+        "```yaml\naudience: Readers\ntimezone: ~\nmachines:\n  laptop:\npublish:\nschedule:\n```\n"
+    )
+    projects = (
+        "```yaml\n- name: null-opts\n  repo: owner/n\n  path:\n  runs:\n"
+        "  key_metrics:\n  role: follower\n```\n"
+    )
+    vault = _make_vault(tmp_path, deployment_md=deploy, projects_md=projects)
+    res = load_projects(vault, machine="laptop")
+    assert res["projects"][0]["path"] is None
+    assert res["projects"][0]["runs"] == []
+    assert res["projects"][0]["key_metrics"] == []
 
 
 def test_deployment_validation_and_find_project(
