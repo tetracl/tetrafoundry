@@ -1,0 +1,33 @@
+{
+  "schema": "refinery.projects/1",
+  "machine": "laptop",
+  "projects": [
+    {
+      "name": "example",
+      "repo": "owner/example",
+      "path": "__HOME__/projects/example",
+      "key_metrics": [
+        "time_s",
+        "rel_error"
+      ],
+      "runs": [
+        "__HOME__/runs/example"
+      ],
+      "role": "maintainer",
+      "site": "auto",
+      "digest": true,
+      "github_writes": "lessons-prs"
+    },
+    {
+      "name": "sample-lib",
+      "repo": "org/sample-lib",
+      "path": null,
+      "key_metrics": [],
+      "runs": [],
+      "role": "follower",
+      "site": "off",
+      "digest": false,
+      "github_writes": "none"
+    }
+  ]
+}
