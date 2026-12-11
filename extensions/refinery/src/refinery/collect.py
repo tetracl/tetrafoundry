@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from refinery import __version__
 from refinery.registry import find_project
 from refinery.summary import AGENT_SESSION_FOOTER, parse_summary
 
@@ -24,6 +25,7 @@ _GH_LIST_LIMIT = 1000
 _ISSUE_URL_REPO_RE = re.compile(
     r"^https?://[^/]+/([^/]+/[^/]+)/issues/\d+(?:$|[?#])", re.IGNORECASE
 )
+_UTC_Z_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _SUMMARY_SECTIONS = frozenset({"achieved", "approach", "tried", "issues"})
 _FINDING_STATUSES = frozenset({"confirmed", "withdrawn", "fixed"})
 
@@ -518,8 +520,29 @@ def default_cache_dir() -> Path:
     return base / "tetrafoundry-refinery"
 
 
+def _is_within_dir(path: Path, root: Path) -> bool:
+    try:
+        root_res = root.resolve()
+    except (OSError, RuntimeError):
+        return False
+    for cand in (path, path.parent):
+        try:
+            if cand.resolve().is_relative_to(root_res):
+                return True
+        except (OSError, RuntimeError):
+            pass
+    cur = Path(os.path.abspath(str(path)))
+    for anc in (cur, *cur.parents):
+        try:
+            if anc.exists() and os.path.samefile(anc, root_res):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _valid_iso_utc(raw: Any) -> bool:
-    if not isinstance(raw, str) or not _ISO_UTC_RE.fullmatch(raw):
+    if not isinstance(raw, str) or not _UTC_Z_RE.fullmatch(raw):
         return False
     try:
         datetime.fromisoformat(raw.replace("Z", "+00:00"))
@@ -639,6 +662,7 @@ def _load_cache(
     if not (
         isinstance(raw, dict)
         and raw.get("schema") == CACHE_SCHEMA
+        and raw.get("refinery_version") == __version__
         and raw.get("project") == project
         and raw.get("repo") == repo
     ):
@@ -652,7 +676,13 @@ def _save_cache(
     cache_path: Path, *, project: str, repo: str, cache: dict[str, dict[str, dict[str, Any]]]
 ) -> None:
     serialized = json.dumps(
-        {"schema": CACHE_SCHEMA, "project": project, "repo": repo, **cache},
+        {
+            "schema": CACHE_SCHEMA,
+            "refinery_version": __version__,
+            "project": project,
+            "repo": repo,
+            **cache,
+        },
         sort_keys=True,
         ensure_ascii=True,
     )
@@ -693,7 +723,7 @@ def collect_github(
         Path(os.path.expanduser(str(cache_dir))) if cache_dir is not None else default_cache_dir()
     )
     cache_path = resolved_cache / "github" / f"{project}.json"
-    if cache_path.resolve().is_relative_to(vault_path.resolve()):
+    if _is_within_dir(cache_path, vault_path):
         raise CollectorInputError("cache directory must be outside REFINERY_VAULT")
     cache = _load_cache(cache_path, project=project, repo=repo)
 

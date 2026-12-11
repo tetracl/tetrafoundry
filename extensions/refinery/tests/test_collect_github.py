@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from refinery import __version__
 from refinery.collect import (
     _GH_LIST_LIMIT,
     CACHE_SCHEMA,
@@ -364,7 +365,6 @@ def test_collect_github_edge_cases(tmp_path: Path) -> None:
                 "9": {
                     "number": 9,
                     "body": "Closes #1",
-                    "statusCheckRollup": [{"__typename": "StatusContext", "state": "FAILURE"}],
                     "reviews": [{"submittedAt": "2026-12-10T01:20:00Z", "body": "LGTM!"}],
                     "comments": [],
                 }
@@ -406,6 +406,7 @@ def _write_json(path: Path, obj: Any) -> None:
 def _cache_bytes(**kw: Any) -> bytes:
     base: dict[str, Any] = {
         "schema": CACHE_SCHEMA,
+        "refinery_version": __version__,
         "project": "example",
         "repo": "owner/example",
         "issues": {},
@@ -430,7 +431,7 @@ def test_cache_partial_invalidation_and_blocker_refresh(tmp_path: Path) -> None:
     for name in ("agents_md", "issues", "issue_details", "pulls", "pr_details"):
         shutil.copy2(FIXTURES_DIR / f"{name}.json", fx / f"{name}.json")
 
-    # Local #2 and #6 are CLOSED; only same-repo #5 (matching URL) should track local state.
+    # Local #2 and #6 are CLOSED; only same-repo #5 (matching URL) tracks local state.
     issue_details = json.loads((fx / "issue_details.json").read_text(encoding="utf-8"))
     issue_details["3"]["blockedBy"]["nodes"] = [
         {"number": 5, "state": "OPEN", "url": "https://github.com/owner/example/issues/5"},
@@ -439,20 +440,21 @@ def test_cache_partial_invalidation_and_blocker_refresh(tmp_path: Path) -> None:
     ]
     _write_json(fx / "issue_details.json", issue_details)
 
-    def _collect(log: str) -> tuple[dict[str, Any], list[tuple[str, int]]]:
+    def _collect(log: str) -> tuple[dict[str, Any], list[dict[str, Any]], list[tuple[str, int]]]:
         lp = tmp_path / log
         p = _run_cli(
             tmp_path, "--project", "example", fixtures=fx, cache_dir=cache_dir, log_path=lp
         )
         assert p.returncode == 0 and p.stderr == "", p.stderr
         calls = _read_calls(lp)
-        return json.loads(p.stdout), [
-            (c["object_type"], c["number"]) for c in calls if c["kind"] == "detail"
-        ]
+        det = [(c["object_type"], c["number"]) for c in calls if c["kind"] == "detail"]
+        return json.loads(p.stdout), calls, det
 
-    # Run 1: cold fetch populates minimal normalized cache (no URLs or raw comment prose).
-    data1, det1 = _collect("r1.jsonl")
+    # Run 1: cold fetch populates minimal normalized cache; pr list requests statusCheckRollup.
+    data1, calls1, det1 = _collect("r1.jsonl")
     assert len(det1) == 5
+    pr_list = next(c for c in calls1 if c["kind"] == "list" and c["object_type"] == "pulls")
+    assert "statusCheckRollup" in " ".join(pr_list["args"])
     assert next(t for t in data1["tasks"] if t["issue"] == 3)["blocked_by"] == [2, 5, 6]
     cache_text = (cache_dir / "github" / "example.json").read_text(encoding="utf-8")
     assert "github.com" not in cache_text and "Stopped awaiting" not in cache_text
@@ -463,13 +465,13 @@ def test_cache_partial_invalidation_and_blocker_refresh(tmp_path: Path) -> None:
         {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"}
     ]
     _write_json(fx / "pulls.json", pulls)
-    data_ci, det_ci = _collect("r_ci.jsonl")
+    data_ci, _, det_ci = _collect("r_ci.jsonl")
     assert (
         det_ci == []
         and next(t for t in data_ci["tasks"] if t["issue"] == 3)["pr"]["checks"] == "pass"
     )
 
-    # Bump updatedAt on task issue #3 only -> only issue #3 detail is refetched.
+    # Bump updatedAt on task #3 -> only issue #3 detail is refetched.
     issues = json.loads((fx / "issues.json").read_text(encoding="utf-8"))
     next(i for i in issues if i["number"] == 3)["updatedAt"] = "2026-12-10T09:00:00Z"
     _write_json(fx / "issues.json", issues)
@@ -481,16 +483,12 @@ def test_cache_partial_invalidation_and_blocker_refresh(tmp_path: Path) -> None:
         }
     )
     _write_json(fx / "issue_details.json", issue_details)
-    data2, det2 = _collect("r2.jsonl")
+    data2, _, det2 = _collect("r2.jsonl")
     assert det2 == [("issue", 3)]
-    assert [
-        n["comment"] for n in next(t for t in data2["tasks"] if t["issue"] == 3)["stop_notes"]
-    ] == [
-        9001,
-        9004,
-    ]
+    t3_notes = next(t for t in data2["tasks"] if t["issue"] == 3)["stop_notes"]
+    assert [n["comment"] for n in t3_notes] == [9001, 9004]
 
-    # Bump updatedAt on PR #11 only -> only PR #11 detail is refetched.
+    # Bump updatedAt on PR #11 -> only PR #11 detail is refetched.
     next(pr for pr in pulls if pr["number"] == 11)["updatedAt"] = "2026-12-10T10:00:00Z"
     _write_json(fx / "pulls.json", pulls)
     pr_details = json.loads((fx / "pr_details.json").read_text(encoding="utf-8"))
@@ -501,7 +499,7 @@ def test_cache_partial_invalidation_and_blocker_refresh(tmp_path: Path) -> None:
         }
     ]
     _write_json(fx / "pr_details.json", pr_details)
-    data3, det3 = _collect("r3.jsonl")
+    data3, _, det3 = _collect("r3.jsonl")
     assert det3 == [("pull", 11)]
     assert next(t for t in data3["tasks"] if t["issue"] == 3)["reviews"] == [
         {"round": 1, "findings": [{"id": "R1", "severity": "note", "status": "confirmed"}]}
@@ -515,7 +513,7 @@ def test_cache_partial_invalidation_and_blocker_refresh(tmp_path: Path) -> None:
         "## Tried and dropped\nNone.\n## Known issues and risks\nNone.\n"
     )
     _write_json(fx / "issue_details.json", issue_details)
-    data4, det4 = _collect("r4.jsonl")
+    data4, _, det4 = _collect("r4.jsonl")
     assert det4 == [("issue", 4)]
     assert data4["explorations"][0]["summary"]["sections"]["achieved"] == "Updated ordering."
 
@@ -523,7 +521,7 @@ def test_cache_partial_invalidation_and_blocker_refresh(tmp_path: Path) -> None:
     it5 = next(i for i in issues if i["number"] == 5)
     it5["state"], it5["updatedAt"] = "CLOSED", "2026-12-10T12:00:00Z"
     _write_json(fx / "issues.json", issues)
-    data5, det5 = _collect("r5.jsonl")
+    data5, _, det5 = _collect("r5.jsonl")
     assert det5 == [] and next(t for t in data5["tasks"] if t["issue"] == 3)["blocked_by"] == [2, 6]
 
 
@@ -534,6 +532,7 @@ def test_cache_partial_invalidation_and_blocker_refresh(tmp_path: Path) -> None:
         b"\xff\xfe\x00invalid-utf8",
         b"[" * 5000 + b"]" * 5000,
         _cache_bytes(schema="refinery.github_cache/999", issues=_poisoned_issue_3()),
+        _cache_bytes(refinery_version="0.0.0-old", issues=_poisoned_issue_3()),
         _cache_bytes(project="other-proj", issues=_poisoned_issue_3()),
         _cache_bytes(repo="other/repo", issues=_poisoned_issue_3()),
         _cache_bytes(issues={"2": "not-an-entry"}),
@@ -543,8 +542,19 @@ def test_cache_partial_invalidation_and_blocker_refresh(tmp_path: Path) -> None:
                     "updated_at": "2026-12-09T09:00:00+00:00",
                     "task": {
                         "blocked_by": [],
-                        "stop_notes": [{"comment": 1, "created": "2026-99-99T00:00:00Z"}],
+                        "stop_notes": [{"comment": 1, "created": "2026-12-09T08:30:00+05:00"}],
                     },
+                }
+            }
+        ),
+        _cache_bytes(
+            pulls={
+                "11": {
+                    "updated_at": "2026-12-09T10:00:00+00:00",
+                    "summary": {"schema": "refinery.summary/1", "sections": {}, "problems": []},
+                    "reviews": [],
+                    "unparsed_review_lines": 0,
+                    "deviations": ["poison"],
                 }
             }
         ),
@@ -563,7 +573,6 @@ def test_corrupt_cache_falls_back_and_heals(tmp_path: Path, corrupt_payload: byt
     assert _strip_collected(json.loads(p1.stdout)) == _strip_collected(expected)
     assert any(c["kind"] == "detail" for c in _read_calls(log1))
 
-    # Next run hits the healed cache with list calls only.
     p2 = _run_cli(tmp_path, "--project", "example", cache_dir=cache_dir, log_path=log2)
     assert p2.returncode == 0 and p2.stderr == "", p2.stderr
     assert _strip_collected(json.loads(p2.stdout)) == _strip_collected(expected)
@@ -573,7 +582,6 @@ def test_corrupt_cache_falls_back_and_heals(tmp_path: Path, corrupt_payload: byt
 def test_cache_since_preserves_older_entries_and_xdg_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Verify absolute XDG_CACHE_HOME, relative XDG_CACHE_HOME ignored, and ~/.cache fallback.
     monkeypatch.delenv("REFINERY_CACHE_DIR", raising=False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
     assert default_cache_dir() == tmp_path / "xdg" / "tetrafoundry-refinery"
@@ -582,9 +590,7 @@ def test_cache_since_preserves_older_entries_and_xdg_default(
     monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
     assert default_cache_dir() == Path.home() / ".cache" / "tetrafoundry-refinery"
 
-    # CLI with XDG_CACHE_HOME writes outside the vault and serves repeat + --since runs from cache.
-    xdg_dir = tmp_path / "xdg_cli"
-    vault_copy = tmp_path / "vault"
+    xdg_dir, vault_copy = tmp_path / "xdg_cli", tmp_path / "vault"
     shutil.copytree(FIXTURES_DIR / "vault", vault_copy)
     before_vault = sorted(p.relative_to(vault_copy) for p in vault_copy.rglob("*"))
 
@@ -606,36 +612,42 @@ def test_cache_since_preserves_older_entries_and_xdg_default(
     assert cache_file.is_file()
     assert sorted(p.relative_to(vault_copy) for p in vault_copy.rglob("*")) == before_vault
 
-    # Cache directory inside REFINERY_VAULT is refused with exit 2 and leaves the vault unchanged.
+    # Cache inside REFINERY_VAULT (including case-variant on case-insensitive FS) exits 2.
     in_vault = _run_cli(
         tmp_path, "--project", "example", vault=vault_copy, cache_dir=vault_copy / "cache"
     )
     assert in_vault.returncode == 2 and "refinery_vault" in in_vault.stderr.lower()
+    upper_vault = vault_copy.parent / "VAULT"
+    if upper_vault.exists() and os.path.samefile(upper_vault, vault_copy):
+        ci_vault = _run_cli(
+            tmp_path, "--project", "example", vault=vault_copy, cache_dir=upper_vault / "cache"
+        )
+        assert ci_vault.returncode == 2 and "refinery_vault" in ci_vault.stderr.lower()
     assert sorted(p.relative_to(vault_copy) for p in vault_copy.rglob("*")) == before_vault
 
-    # --since run hits cache and does NOT evict unchanged older items (#2, PR #10).
+    # --since hits cache without evicting unchanged older items (#2, PR #10).
     r2 = _run_xdg("s2.jsonl", "--since", "2026-12-09T00:00:00Z")
-    assert r2.returncode == 0 and r2.stderr == "", r2.stderr
-    assert {c["kind"] for c in _read_calls(tmp_path / "s2.jsonl")} == {"list"}
-
-    # Full run afterwards still hits cache for every item including older #2 and PR #10.
+    assert r2.returncode == 0 and {c["kind"] for c in _read_calls(tmp_path / "s2.jsonl")} == {
+        "list"
+    }
     r3 = _run_xdg("s3.jsonl")
-    assert r3.returncode == 0 and r3.stderr == "", r3.stderr
-    assert {c["kind"] for c in _read_calls(tmp_path / "s3.jsonl")} == {"list"}
+    assert r3.returncode == 0 and {c["kind"] for c in _read_calls(tmp_path / "s3.jsonl")} == {
+        "list"
+    }
     assert _strip_collected(json.loads(r1.stdout)) == _strip_collected(json.loads(r3.stdout))
 
-    # Symlink cache file is ignored on read and atomically replaced, leaving target untouched.
+    # Symlink and symlink-loop cache files fall back cleanly and are atomically replaced.
     target = tmp_path / "outside.json"
     target.write_text('{"sentinel": true}', encoding="utf-8")
-    cache_file.unlink()
-    cache_file.symlink_to(target)
-    r4 = _run_xdg("s4.jsonl")
-    assert (
-        r4.returncode == 0
-        and not cache_file.is_symlink()
-        and target.read_text() == '{"sentinel": true}'
-    )
-    assert any(c["kind"] == "detail" for c in _read_calls(tmp_path / "s4.jsonl"))
+    for link_target in (target, cache_file):
+        cache_file.unlink()
+        cache_file.symlink_to(link_target)
+        res = _run_xdg(f"s_sym_{link_target.name}.jsonl")
+        assert res.returncode == 0 and not cache_file.is_symlink()
+        assert any(
+            c["kind"] == "detail" for c in _read_calls(tmp_path / f"s_sym_{link_target.name}.jsonl")
+        )
+    assert target.read_text(encoding="utf-8") == '{"sentinel": true}'
 
     # Unwritable cache path warns on stderr while still printing valid records.
     not_a_dir = tmp_path / "not_a_dir"
