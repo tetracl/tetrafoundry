@@ -9,6 +9,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from refinery.collect import CollectorError, CollectorInputError, collect_github
 from refinery.registry import RegistryError, load_projects
 from refinery.summary import parse_summary
 
@@ -94,8 +95,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         print(json.dumps(result, indent=2, ensure_ascii=True))
         return 0
+    if args.command == "collect" and args.collect_command == "github":
+        raw_cache = os.environ.get("REFINERY_CACHE_DIR", "").strip()
+        cache_dir = Path(os.path.expanduser(raw_cache)) if raw_cache else None
+        try:
+            vault = _resolve_vault()
+            result = collect_github(vault, args.project, since=args.since, cache_dir=cache_dir)
+        except (RegistryError, CollectorInputError) as exc:
+            print(f"tf-refinery collect github: {exc}", file=sys.stderr)
+            return 2
+        except CollectorError as exc:
+            print(f"tf-refinery collect github: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(result, indent=2, ensure_ascii=True))
+        return 0
     pending = {
-        ("collect", "github"): "M2.T2",
         ("check-claims", None): "M2.T4",
         ("note", "write"): "M2.T5",
         ("note", "attach"): "M2.T5",
