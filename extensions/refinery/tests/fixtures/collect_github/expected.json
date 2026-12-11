@@ -1,0 +1,83 @@
+{
+  "schema": "refinery.records/1",
+  "project": "example",
+  "collected": "2026-12-10T00:00:00Z",
+  "kit_version": "0.2.0",
+  "unparsed_review_lines": 3,
+  "milestones": [
+    {"id": "M1", "issue": 1, "title": "M1: Core solver", "state": "open", "tasks_total": 2, "tasks_closed": 1}
+  ],
+  "tasks": [
+    {
+      "id": "M1.T0",
+      "issue": 2,
+      "title": "M1.T0: baseline solver",
+      "state": "closed",
+      "labels": ["task"],
+      "blocked_by": [],
+      "stop_notes": [],
+      "pr": {
+        "number": 10,
+        "state": "merged",
+        "draft": false,
+        "ready": false,
+        "merged_at": "2026-12-08T12:00:00Z",
+        "checks": "pass",
+        "summary": {
+          "schema": "refinery.summary/1",
+          "sections": {"achieved": "Implemented baseline solver.", "approach": "Direct LU factorisation.", "tried": "None.", "issues": "None."},
+          "problems": []
+        }
+      },
+      "reviews": [
+        {"round": 1, "findings": [{"id": "A-F1", "severity": "blocking", "status": "fixed"}, {"id": "A-F2", "severity": "should-fix", "status": "fixed"}, {"id": "F-F1", "severity": "note", "status": "withdrawn"}]},
+        {"round": 2, "findings": [{"id": "A2-F1", "severity": "note", "status": "confirmed"}]}
+      ],
+      "deviations": ["Used iterative refinement fallback."],
+      "updated": "2026-12-08T12:00:00Z"
+    },
+    {
+      "id": "M1.T1",
+      "issue": 3,
+      "title": "M1.T1: preconditioner",
+      "state": "open",
+      "labels": ["in-progress", "task"],
+      "blocked_by": [5],
+      "stop_notes": [{"comment": 9001, "created": "2026-12-09T08:30:00Z"}],
+      "pr": {
+        "number": 11,
+        "state": "open",
+        "draft": false,
+        "ready": true,
+        "merged_at": null,
+        "checks": "pending",
+        "summary": {
+          "schema": "refinery.summary/1",
+          "sections": {"achieved": "Drafted Jacobi preconditioner.", "approach": "Diagonal scaling.", "tried": "None.", "issues": "Blocked on pivot tolerance."},
+          "problems": []
+        }
+      },
+      "reviews": [],
+      "deviations": [],
+      "updated": "2026-12-09T10:00:00Z"
+    }
+  ],
+  "explorations": [
+    {
+      "issue": 4,
+      "title": "Explore: sparse matrix ordering",
+      "state": "closed",
+      "summary": {
+        "schema": "refinery.summary/1",
+        "sections": {"achieved": "Benchmarked AMD and RCM orderings.", "approach": "Used sparse test matrices.", "tried": "Nested dissection.", "issues": "None."},
+        "problems": []
+      },
+      "updated": "2026-12-09T11:00:00Z"
+    }
+  ],
+  "decisions": [
+    {"issue": 5, "adr": "ADR-0001", "title": "ADR-0001: pivot tolerance default", "state": "open"},
+    {"issue": 6, "adr": null, "title": "Decision: fixture naming", "state": "closed"},
+    {"issue": null, "adr": "ADR-0002", "title": "ADR-0002: record schema version", "state": "closed"}
+  ]
+}

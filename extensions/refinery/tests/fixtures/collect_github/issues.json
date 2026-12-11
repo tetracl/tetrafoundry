@@ -1,0 +1,8 @@
+[
+  {"number": 1, "title": "M1: Core solver", "state": "OPEN", "labels": [{"id": "LA_1", "name": "milestone", "color": "0052CC"}], "updatedAt": "2026-12-08T09:00:00Z"},
+  {"number": 2, "title": "M1.T0: baseline solver", "state": "CLOSED", "labels": [{"id": "LA_2", "name": "task", "color": "1D76DB"}], "updatedAt": "2026-12-08T12:00:00Z"},
+  {"number": 3, "title": "M1.T1: preconditioner", "state": "OPEN", "labels": [{"id": "LA_3", "name": "in-progress", "color": "FBCA04"}, {"id": "LA_2", "name": "task", "color": "1D76DB"}], "updatedAt": "2026-12-09T09:00:00Z"},
+  {"number": 4, "title": "Explore: sparse matrix ordering", "state": "CLOSED", "labels": [{"id": "LA_4", "name": "exploration", "color": "5319E7"}], "updatedAt": "2026-12-09T11:00:00Z"},
+  {"number": 5, "title": "Decision: pivot tolerance default", "state": "OPEN", "labels": [{"id": "LA_5", "name": "decision", "color": "D93F0B"}], "updatedAt": "2026-12-09T08:00:00Z"},
+  {"number": 6, "title": "Decision: fixture naming", "state": "CLOSED", "labels": [{"id": "LA_5", "name": "decision", "color": "D93F0B"}], "updatedAt": "2026-12-08T08:00:00Z"}
+]

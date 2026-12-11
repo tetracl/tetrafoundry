@@ -2,23 +2,684 @@
 
 from __future__ import annotations
 
+import base64
+import json
+import re
+import shutil
+import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from refinery.registry import find_project
+from refinery.summary import AGENT_SESSION_FOOTER, parse_summary
+
 SCHEMA = "refinery.records/1"
+_GH_LIST_LIMIT = 1000
+
+_KIT_VERSION_RE = re.compile(
+    r"<!--\s*tetrafoundry\s+kit\s+v(?P<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b[^>]*-->"
+)
+_MILESTONE_TITLE_RE = re.compile(r"^M(?P<num>\d+):\s*.+$")
+_TASK_TITLE_RE = re.compile(r"^(?P<id>M(?P<m>\d+)\.T(?P<t>\d+)):")
+_ADR_TITLE_RE = re.compile(r"^(?P<adr>ADR-\d+)\b")
+_ROUND_HEADER_RE = re.compile(
+    r"^ {0,3}(?:"
+    r"#{1,6}[ \t]+.*\bround[ \t]+(?P<r1>\d+)\b"
+    r"|\*{2}[^*]*\bround[ \t]+(?P<r2>\d+)\b[^*]*\*{2}[ \t]*:?[ \t]*$"
+    r"|(?:review[ \t]+)?round[ \t]+(?P<r3>\d+)[ \t]*(?:[:\u2014\u2013-].*)?$"
+    r")",
+    re.IGNORECASE,
+)
+_DEVIATIONS_HEADING_RE = re.compile(
+    r"^ {0,3}#{1,6}[ \t]+deviations(?:\s+from\s+(?:the\s+)?plan)?[ \t]*$", re.IGNORECASE
+)
+_ATX_HEADING_RE = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+.*|[ \t]*)$")
+_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_LIST_PREFIX_RE = re.compile(r"^(?:[-*+]|\d+[.)])[ \t]+")
+_META_BULLET_RE = re.compile(
+    r"^[-*+][ \t]+(?:"
+    r"\*\*[^*]+\*\*:?"
+    r"|(?:reviewer\s+model|reviewers|commit(?:\s+reviewed)?|fix\s+commit"
+    r"|base\s+branch|blocking\s+findings|full\s+diff[^:]*):[ \t]+"
+    r")",
+    re.IGNORECASE,
+)
+_TABLE_SEP_RE = re.compile(r"^\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$")
+_FINDING_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]*$")
+_STATUS_RE = re.compile(r"^(?P<status>confirmed|withdrawn|fixed)(?:$|[\s:(;.,-])")
+_COMMENT_ID_URL_RE = re.compile(r"#issuecomment-(\d+)$")
+_ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+
+_SEVERITIES = frozenset({"blocking", "should-fix", "note"})
+_PASS_CONCLUSIONS = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
+_FAIL_CONCLUSIONS = frozenset(
+    {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}
+)
 
 
 class CollectorError(RuntimeError):
     """Raised when collecting GitHub records fails or ``gh`` is unavailable."""
 
 
+class CollectorInputError(ValueError):
+    """Raised when collector CLI arguments (such as ``--since``) are invalid."""
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _parse_ts(raw: Any, *, field: str, exc_cls: type[Exception] = CollectorError) -> datetime:
+    if not isinstance(raw, str) or not _ISO_UTC_RE.fullmatch(raw.strip()):
+        raise exc_cls(f"invalid ISO-8601 UTC timestamp for {field}: {raw!r}")
+    try:
+        return datetime.fromisoformat(raw.strip().replace("Z", "+00:00")).astimezone(UTC)
+    except ValueError as exc:
+        raise exc_cls(f"invalid ISO-8601 UTC timestamp for {field}: {raw!r}") from exc
+
+
+def _fmt_utc(dt: datetime) -> str:
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _iter_plain_lines(text: str) -> list[str]:
+    out: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    in_comment = False
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if fence_char is not None:
+            stripped = line.lstrip(" ")
+            trimmed = stripped.rstrip(" \t")
+            if (
+                len(line) - len(stripped) <= 3
+                and len(trimmed) >= fence_len
+                and set(trimmed) == {fence_char}
+            ):
+                fence_char = None
+            continue
+        if in_comment:
+            in_comment = "-->" not in line
+            continue
+        left = line.lstrip(" \t")
+        if left.startswith("<!--"):
+            in_comment = "-->" not in left[4:]
+            continue
+        opened = _FENCE_OPEN_RE.match(line)
+        if opened is not None and not (opened.group(1)[0] == "`" and "`" in opened.group(2)):
+            fence_char, fence_len = opened.group(1)[0], len(opened.group(1))
+            continue
+        out.append(_HTML_COMMENT_RE.sub("", line))
+    return out
+
+
+def _strip_token(value: str) -> str:
+    text = value.strip()
+    if len(text) >= 2 and text[0] == "`" and text[-1] == "`":
+        text = text[1:-1].strip()
+    if len(text) >= 4 and text.startswith("**") and text.endswith("**"):
+        text = text[2:-2].strip()
+    return text
+
+
+def _parse_review_lines(body: str) -> tuple[list[dict[str, str]], int, int]:
+    """Return ``(findings, unparsed_lines, unparsed_pipe_lines)``."""
+    findings: list[dict[str, str]] = []
+    unparsed = unparsed_pipe = 0
+    for raw_line in _iter_plain_lines(body):
+        line = raw_line.strip()
+        if not line or line == AGENT_SESSION_FOOTER or _ATX_HEADING_RE.match(raw_line):
+            continue
+        if _TABLE_SEP_RE.fullmatch(line):
+            continue
+        is_bullet = _LIST_PREFIX_RE.match(line) is not None
+        if "|" not in line:
+            if is_bullet and not _META_BULLET_RE.match(line):
+                unparsed += 1
+            continue
+        if not is_bullet and not line.startswith("|") and line.count("|") < 2:
+            continue
+        cand = _LIST_PREFIX_RE.sub("", line, count=1).strip().removeprefix("|").removesuffix("|")
+        parts = [p.strip() for p in cand.split("|")]
+        if (
+            len(parts) >= 2
+            and parts[0].lower() in {"id", "finding", "finding id"}
+            and parts[1].lower() == "severity"
+        ):
+            continue
+        if len(parts) != 3 and len(parts) < 5:
+            unparsed += 1
+            unparsed_pipe += 1
+            continue
+        fid = _strip_token(parts[0])
+        sev = _strip_token(parts[1]).lower()
+        raw_status = re.sub(r"^[`*]+([a-z]+)[`*]+", r"\1", _strip_token(parts[-1]).lower())
+        sm = _STATUS_RE.match(raw_status)
+        if _FINDING_ID_RE.fullmatch(fid) and sev in _SEVERITIES and sm:
+            findings.append({"id": fid, "severity": sev, "status": sm.group("status")})
+        else:
+            unparsed += 1
+            unparsed_pipe += 1
+    return findings, unparsed, unparsed_pipe
+
+
 def parse_review_comment(body: str) -> tuple[list[dict[str, str]], int]:
     """Parse structured review findings; returns ``(findings, unparsed_lines)``."""
-    raise NotImplementedError("parse_review_comment is implemented in M2.T2")
+    findings, unparsed, _ = _parse_review_lines(body)
+    return findings, unparsed
+
+
+def _parse_deviations(body: str) -> list[str]:
+    in_section = False
+    section_lines: list[str] = []
+    for raw_line in _iter_plain_lines(body):
+        stripped = raw_line.strip()
+        if not in_section:
+            in_section = _DEVIATIONS_HEADING_RE.match(raw_line) is not None
+            continue
+        if _ATX_HEADING_RE.match(raw_line) or stripped == AGENT_SESSION_FOOTER:
+            break
+        section_lines.append(raw_line)
+
+    entries: list[tuple[bool, str]] = []
+    for idx, raw_line in enumerate(section_lines):
+        stripped = raw_line.strip()
+        if not stripped or _TABLE_SEP_RE.fullmatch(stripped):
+            continue
+        next_nonblank = next((s.strip() for s in section_lines[idx + 1 :] if s.strip()), "")
+        if _TABLE_SEP_RE.fullmatch(next_nonblank):
+            continue
+        bullet = _LIST_PREFIX_RE.match(stripped)
+        if bullet is not None:
+            entries.append((True, stripped[bullet.end() :].strip()))
+        elif entries and entries[-1][0] and raw_line[:1] in {" ", "\t"}:
+            entries[-1] = (True, f"{entries[-1][1]} {stripped}")
+        else:
+            entries.append((False, stripped))
+
+    has_bullets = any(is_b for is_b, _ in entries)
+    return [
+        text
+        for is_b, text in entries
+        if text
+        and not re.fullmatch(r"none\.?", text, re.IGNORECASE)
+        and not (has_bullets and not is_b and text.endswith(":"))
+    ]
+
+
+def _extract_round(body: str) -> int | None:
+    for line in _iter_plain_lines(body):
+        m = _ROUND_HEADER_RE.match(line)
+        if m is not None:
+            return int(m.group("r1") or m.group("r2") or m.group("r3"))
+    return None
+
+
+def _merge_pr_reviews(raw_reviews: Any) -> tuple[list[dict[str, Any]], int]:
+    if not isinstance(raw_reviews, list):
+        return [], 0
+    ordered = sorted(
+        enumerate(raw_reviews),
+        key=lambda p: (str(p[1].get("submittedAt") or "") if isinstance(p[1], dict) else "", p[0]),
+    )
+    rounds: dict[int, list[dict[str, str]]] = {}
+    round_pos: dict[int, dict[str, int]] = {}
+    latest_round_by_id: dict[str, int] = {}
+    unparsed_total = 0
+
+    def _upsert(rnum: int, item: dict[str, str]) -> None:
+        bucket = rounds.setdefault(rnum, [])
+        pos_map = round_pos.setdefault(rnum, {})
+        fid = item["id"]
+        if fid in pos_map:
+            bucket[pos_map[fid]] = item
+        else:
+            pos_map[fid] = len(bucket)
+            bucket.append(item)
+        latest_round_by_id[fid] = rnum
+
+    for _, review in ordered:
+        body = review.get("body") if isinstance(review, dict) else None
+        if not isinstance(body, str) or not body.strip():
+            continue
+        round_num = _extract_round(body)
+        findings, unparsed, unparsed_pipe = _parse_review_lines(body)
+        if round_num is not None:
+            unparsed_total += unparsed
+            rounds.setdefault(round_num, [])
+            round_pos.setdefault(round_num, {})
+            for item in findings:
+                _upsert(round_num, item)
+            continue
+        if not findings:
+            unparsed_total += unparsed_pipe
+            continue
+        unparsed_total += unparsed
+        new_round: int | None = None
+        for item in findings:
+            target = latest_round_by_id.get(item["id"])
+            if target is None:
+                if new_round is None:
+                    new_round = (max(rounds) + 1) if rounds else 1
+                target = new_round
+            _upsert(target, item)
+    return [{"round": r, "findings": rounds[r]} for r in sorted(rounds)], unparsed_total
+
+
+def _normalize_checks(rollup: Any) -> str:
+    if not isinstance(rollup, list) or not rollup:
+        return "none"
+    has_pending = has_pass = False
+    for item in rollup:
+        if not isinstance(item, dict):
+            continue
+        if "status" in item or "conclusion" in item:
+            status, concl = (
+                str(item.get("status") or "").upper(),
+                str(item.get("conclusion") or "").upper(),
+            )
+            if status != "COMPLETED" or not concl:
+                has_pending = True
+            elif concl in _FAIL_CONCLUSIONS:
+                return "fail"
+            elif concl in _PASS_CONCLUSIONS:
+                has_pass = True
+            else:
+                has_pending = True
+        elif "state" in item:
+            state = str(item.get("state") or "").upper()
+            if state in {"FAILURE", "ERROR"}:
+                return "fail"
+            has_pass = has_pass or state == "SUCCESS"
+            has_pending = has_pending or state != "SUCCESS"
+    return "pending" if has_pending else ("pass" if has_pass else "none")
+
+
+def _extract_blocked_by(raw_blocked: Any) -> list[int]:
+    nodes = raw_blocked.get("nodes") if isinstance(raw_blocked, dict) else raw_blocked
+    if not isinstance(nodes, list):
+        return []
+    out: set[int] = set()
+    for n in nodes:
+        if _is_int(n):
+            out.add(n)
+        elif (
+            isinstance(n, dict)
+            and _is_int(n.get("number"))
+            and str(n.get("state") or "OPEN").lower() != "closed"
+        ):
+            out.add(n["number"])
+    return sorted(out)
+
+
+def _has_agent_footer(body: Any) -> bool:
+    if not isinstance(body, str):
+        return False
+    return any(line.strip() == AGENT_SESSION_FOOTER for line in _iter_plain_lines(body))
+
+
+def _extract_stop_notes(raw_comments: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_comments, list):
+        return []
+    notes: list[dict[str, Any]] = []
+    for c in raw_comments:
+        if not isinstance(c, dict) or not _has_agent_footer(c.get("body")):
+            continue
+        cid = next((c[k] for k in ("databaseId", "id") if _is_int(c.get(k))), None)
+        if (
+            cid is None
+            and isinstance(c.get("url"), str)
+            and (m := _COMMENT_ID_URL_RE.search(c["url"]))
+        ):
+            cid = int(m.group(1))
+        if cid is None:
+            raise CollectorError("issue comment is missing an integer comment id")
+        notes.append(
+            {
+                "comment": cid,
+                "created": _fmt_utc(_parse_ts(c.get("createdAt"), field="comment.createdAt")),
+            }
+        )
+    return sorted(notes, key=lambda n: (n["created"], n["comment"]))
+
+
+def _extract_exploration_summary(state: str, raw_comments: Any) -> dict[str, Any] | None:
+    if state != "closed" or not isinstance(raw_comments, list):
+        return None
+    bodies = [
+        c["body"] for c in raw_comments if isinstance(c, dict) and isinstance(c.get("body"), str)
+    ]
+    if not bodies:
+        return None
+    for body in reversed(bodies):
+        parsed = parse_summary(body)
+        if any(v is not None for v in parsed["sections"].values()):
+            return parsed
+    return parse_summary(bodies[-1])
+
+
+def _closing_issues(pr: dict[str, Any], repo: str) -> list[int]:
+    refs, target, nums = pr.get("closingIssuesReferences"), repo.lower(), []
+    if not isinstance(refs, list):
+        return nums
+    for ref in refs:
+        if not isinstance(ref, dict) or not _is_int(ref.get("number")):
+            continue
+        rrepo = ref.get("repository")
+        if isinstance(rrepo, dict):
+            owner = rrepo.get("owner")
+            login = owner.get("login") if isinstance(owner, dict) else owner
+            if isinstance(login, str) and isinstance(rrepo.get("name"), str):
+                if f"{login}/{rrepo['name']}".lower() != target:
+                    continue
+        nums.append(ref["number"])
+    return nums
+
+
+def _pr_state(pr: dict[str, Any]) -> str:
+    raw = str(pr.get("state") or "").lower()
+    return (
+        "merged"
+        if raw == "merged" or pr.get("mergedAt")
+        else ("closed" if raw == "closed" else "open")
+    )
+
+
+def _pr_rank(pr: dict[str, Any]) -> tuple[int, int]:
+    return {"merged": 3, "open": 2, "closed": 1}.get(_pr_state(pr), 0), int(pr["number"])
+
+
+def _run_gh(args: list[str], *, allow_not_found: bool = False) -> Any:
+    gh_bin = shutil.which("gh")
+    if gh_bin is None:
+        raise CollectorError("gh is not installed or not on PATH")
+    try:
+        proc = subprocess.run(
+            [gh_bin, *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError as exc:
+        raise CollectorError(f"failed to execute gh: {exc}") from exc
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout).strip()
+        if allow_not_found and ("404" in err or "not found" in err.lower()):
+            return None
+        raise CollectorError(f"gh {' '.join(args[:2])} failed (exit {proc.returncode}): {err}")
+    try:
+        return json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise CollectorError(f"gh {' '.join(args[:2])} returned invalid JSON: {exc}") from exc
+
+
+def _gh_list(kind: str, repo: str, fields: str) -> list[Any]:
+    cmd = [
+        kind,
+        "list",
+        "--repo",
+        repo,
+        "--state",
+        "all",
+        "--limit",
+        str(_GH_LIST_LIMIT),
+        "--json",
+        fields,
+    ]
+    res = _run_gh(cmd)
+    if not isinstance(res, list):
+        raise CollectorError(f"gh {kind} list must return a JSON array")
+    if len(res) >= _GH_LIST_LIMIT:
+        raise CollectorError(
+            f"gh {kind} list returned {len(res)} items (reached --limit {_GH_LIST_LIMIT}); "
+            "results may be truncated"
+        )
+    return res
+
+
+def _gh_view(kind: str, number: int, repo: str, fields: str) -> dict[str, Any]:
+    res = _run_gh([kind, "view", str(number), "--repo", repo, "--json", fields])
+    if not isinstance(res, dict):
+        raise CollectorError(f"malformed detail for {kind} #{number}")
+    return res
+
+
+def _fetch_kit_version(repo: str) -> str | None:
+    payload = _run_gh(["api", f"repos/{repo}/contents/AGENTS.md"], allow_not_found=True)
+    if payload is None:
+        return None
+    if not isinstance(payload, dict):
+        raise CollectorError("unexpected AGENTS.md payload from gh api")
+    content = payload.get("content")
+    if not isinstance(content, str):
+        return None
+    if payload.get("encoding") == "base64":
+        try:
+            text = base64.b64decode(content).decode("utf-8-sig", errors="replace")
+        except ValueError as exc:
+            raise CollectorError(f"failed to decode AGENTS.md content: {exc}") from exc
+    else:
+        text = content.removeprefix("\ufeff")
+    match = _KIT_VERSION_RE.search(text)
+    return match.group("version") if match else None
 
 
 def collect_github(
     vault: Path, project: str, *, since: str | None = None, cache_dir: Path | None = None
 ) -> dict[str, Any]:
     """Collect normalised ``refinery.records/1`` data for ``project`` via ``gh``."""
-    raise NotImplementedError("collect_github is implemented in M2.T2")
+    del cache_dir  # Persistent updated_at caching is added in M2.T3.
+    since_dt = (
+        _parse_ts(since, field="--since", exc_cls=CollectorInputError)
+        if since is not None
+        else None
+    )
+    repo = find_project(Path(vault), project)["repo"]
+
+    kit_version = _fetch_kit_version(repo)
+    raw_issues = _gh_list("issue", repo, "number,title,state,labels,updatedAt")
+    pr_fields = "number,title,state,isDraft,mergedAt,updatedAt,closingIssuesReferences"
+    raw_pulls = _gh_list("pr", repo, pr_fields)
+
+    milestone_issues: list[tuple[int, dict[str, Any]]] = []
+    task_issues: list[tuple[int, int, str, dict[str, Any]]] = []
+    exploration_issues: list[dict[str, Any]] = []
+    decision_issues: dict[int, dict[str, Any]] = {}
+    for issue in raw_issues:
+        if not isinstance(issue, dict) or not _is_int(issue.get("number")):
+            raise CollectorError("malformed issue entry from gh issue list")
+        raw_lbls = issue.get("labels") if isinstance(issue.get("labels"), list) else []
+        labels = sorted(
+            {
+                lb if isinstance(lb, str) else lb["name"]
+                for lb in raw_lbls
+                if (isinstance(lb, str) and lb)
+                or (isinstance(lb, dict) and isinstance(lb.get("name"), str) and lb["name"])
+            }
+        )
+        title = str(issue.get("title") or "").strip()
+        norm = {
+            "number": issue["number"],
+            "title": title,
+            "state": "closed" if str(issue.get("state") or "").lower() == "closed" else "open",
+            "labels": labels,
+            "updated_dt": _parse_ts(
+                issue.get("updatedAt"), field=f"issue #{issue['number']}.updatedAt"
+            ),
+        }
+        if "milestone" in labels and (m := _MILESTONE_TITLE_RE.match(title)):
+            milestone_issues.append((int(m.group("num")), norm))
+        if "task" in labels and (tm := _TASK_TITLE_RE.match(title)):
+            task_issues.append((int(tm.group("m")), int(tm.group("t")), tm.group("id"), norm))
+        if "exploration" in labels:
+            exploration_issues.append(norm)
+        if "decision" in labels:
+            decision_issues[norm["number"]] = norm
+
+    prs_by_issue: dict[int, list[dict[str, Any]]] = {}
+    adr_prs: list[tuple[str, dict[str, Any]]] = []
+    for pr in raw_pulls:
+        if not isinstance(pr, dict) or not _is_int(pr.get("number")):
+            raise CollectorError("malformed pull request entry from gh pr list")
+        pr_rec = {
+            **pr,
+            "updated_dt": _parse_ts(pr.get("updatedAt"), field=f"pr #{pr['number']}.updatedAt"),
+            "closing_nums": _closing_issues(pr, repo),
+        }
+        for num in pr_rec["closing_nums"]:
+            prs_by_issue.setdefault(num, []).append(pr_rec)
+        if adr_m := _ADR_TITLE_RE.match(str(pr.get("title") or "").strip()):
+            adr_prs.append((adr_m.group("adr"), pr_rec))
+
+    m_counts: dict[int, list[int]] = {}
+    for m_num, _t, _tid, issue in task_issues:
+        pair = m_counts.setdefault(m_num, [0, 0])
+        pair[0] += 1
+        pair[1] += int(issue["state"] == "closed")
+    milestones = [
+        {
+            "id": f"M{m_num}",
+            "issue": issue["number"],
+            "title": issue["title"],
+            "state": issue["state"],
+            "tasks_total": m_counts.get(m_num, [0, 0])[0],
+            "tasks_closed": m_counts.get(m_num, [0, 0])[1],
+        }
+        for m_num, issue in sorted(milestone_issues, key=lambda x: (x[0], x[1]["number"]))
+    ]
+
+    tasks: list[dict[str, Any]] = []
+    unparsed_review_lines = 0
+    for _m, _t, task_id, issue in sorted(task_issues, key=lambda x: (x[0], x[1], x[3]["number"])):
+        best_pr = (
+            max(prs_by_issue[issue["number"]], key=_pr_rank)
+            if issue["number"] in prs_by_issue
+            else None
+        )
+        eff_dt = max(issue["updated_dt"], best_pr["updated_dt"]) if best_pr else issue["updated_dt"]
+        if since_dt is not None and eff_dt < since_dt:
+            continue
+        detail = _gh_view("issue", issue["number"], repo, "number,blockedBy,comments")
+        pr_record: dict[str, Any] | None = None
+        reviews: list[dict[str, Any]] = []
+        deviations: list[str] = []
+        if best_pr is not None:
+            pr_view_fields = "number,body,statusCheckRollup,reviews"
+            pr_detail = _gh_view("pr", best_pr["number"], repo, pr_view_fields)
+            pstate = _pr_state(best_pr)
+            merged_raw = best_pr.get("mergedAt")
+            draft = bool(best_pr.get("isDraft", False))
+            body = pr_detail.get("body") if isinstance(pr_detail.get("body"), str) else ""
+            pr_record = {
+                "number": best_pr["number"],
+                "state": pstate,
+                "draft": draft,
+                "ready": pstate == "open" and not draft,
+                "merged_at": _fmt_utc(
+                    _parse_ts(merged_raw, field=f"pr #{best_pr['number']}.mergedAt")
+                )
+                if merged_raw
+                else None,
+                "checks": _normalize_checks(pr_detail.get("statusCheckRollup")),
+                "summary": parse_summary(body),
+            }
+            reviews, unparsed = _merge_pr_reviews(pr_detail.get("reviews"))
+            unparsed_review_lines += unparsed
+            deviations = _parse_deviations(body)
+        tasks.append(
+            {
+                "id": task_id,
+                "issue": issue["number"],
+                "title": issue["title"],
+                "state": issue["state"],
+                "labels": issue["labels"],
+                "blocked_by": _extract_blocked_by(detail.get("blockedBy")),
+                "stop_notes": _extract_stop_notes(detail.get("comments")),
+                "pr": pr_record,
+                "reviews": reviews,
+                "deviations": deviations,
+                "updated": _fmt_utc(eff_dt),
+            }
+        )
+
+    explorations: list[dict[str, Any]] = []
+    for issue in sorted(exploration_issues, key=lambda i: i["number"]):
+        if since_dt is not None and issue["updated_dt"] < since_dt:
+            continue
+        summary: dict[str, Any] | None = None
+        if issue["state"] == "closed":
+            detail = _gh_view("issue", issue["number"], repo, "number,comments")
+            summary = _extract_exploration_summary(issue["state"], detail.get("comments"))
+        explorations.append(
+            {
+                "issue": issue["number"],
+                "title": issue["title"],
+                "state": issue["state"],
+                "summary": summary,
+                "updated": _fmt_utc(issue["updated_dt"]),
+            }
+        )
+
+    best_adr: dict[int, tuple[str, dict[str, Any]]] = {}
+    for adr_id, pr in adr_prs:
+        for num in pr["closing_nums"]:
+            if num in decision_issues and (
+                num not in best_adr or _pr_rank(pr) > _pr_rank(best_adr[num][1])
+            ):
+                best_adr[num] = (adr_id, pr)
+    used_prs = {pr["number"] for _adr, pr in best_adr.values()}
+    dec_entries: list[tuple[dict[str, Any], datetime]] = [
+        (
+            {
+                "issue": num,
+                "adr": adr_id,
+                "title": str(pr.get("title") or "").strip(),
+                "state": "open"
+                if (decision_issues[num]["state"] == "open" or _pr_state(pr) == "open")
+                else "closed",
+            },
+            max(decision_issues[num]["updated_dt"], pr["updated_dt"]),
+        )
+        for num, (adr_id, pr) in best_adr.items()
+    ]
+    dec_entries.extend(
+        (
+            {
+                "issue": None,
+                "adr": adr_id,
+                "title": str(pr.get("title") or "").strip(),
+                "state": "open" if _pr_state(pr) == "open" else "closed",
+            },
+            pr["updated_dt"],
+        )
+        for adr_id, pr in adr_prs
+        if pr["number"] not in used_prs
+    )
+    dec_entries.extend(
+        (
+            {"issue": num, "adr": None, "title": issue["title"], "state": issue["state"]},
+            issue["updated_dt"],
+        )
+        for num, issue in decision_issues.items()
+        if num not in best_adr
+    )
+    decisions = sorted(
+        [rec for rec, dt in dec_entries if since_dt is None or dt >= since_dt],
+        key=lambda d: (d["issue"] is None, d["issue"] or 0, d["adr"] or "", d["title"]),
+    )
+
+    return {
+        "schema": SCHEMA,
+        "project": project,
+        "collected": _fmt_utc(datetime.now(UTC)),
+        "kit_version": kit_version,
+        "unparsed_review_lines": unparsed_review_lines,
+        "milestones": milestones,
+        "tasks": tasks,
+        "explorations": explorations,
+        "decisions": decisions,
+    }

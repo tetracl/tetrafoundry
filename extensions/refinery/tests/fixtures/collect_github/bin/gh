@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Deterministic fake gh shim for collect_github acceptance and unit tests."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def _log(entry: dict[str, object]) -> None:
+    log_path = os.environ.get("FAKE_GH_LOG")
+    if log_path:
+        with Path(log_path).open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry) + "\n")
+
+
+def _load(name: str) -> object:
+    fixtures = Path(os.environ["FAKE_GH_FIXTURES"])
+    return json.loads((fixtures / name).read_text(encoding="utf-8"))
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) >= 2 and argv[0] == "api" and argv[1].endswith("/contents/AGENTS.md"):
+        _log({"kind": "list", "object_type": "agents_md", "args": argv})
+        path = Path(os.environ["FAKE_GH_FIXTURES"]) / "agents_md.json"
+        if not path.is_file():
+            print("gh: Not Found (HTTP 404)", file=sys.stderr)
+            return 1
+        print(path.read_text(encoding="utf-8"))
+        return 0
+    if len(argv) >= 2 and argv[:2] == ["issue", "list"]:
+        _log({"kind": "list", "object_type": "issues", "args": argv})
+        print(json.dumps(_load("issues.json")))
+        return 0
+    if len(argv) >= 3 and argv[:2] == ["issue", "view"]:
+        num = argv[2]
+        _log({"kind": "detail", "object_type": "issue", "number": int(num), "args": argv})
+        details = _load("issue_details.json")
+        assert isinstance(details, dict)
+        if num not in details:
+            print(f"gh: issue {num} not found (HTTP 404)", file=sys.stderr)
+            return 1
+        print(json.dumps(details[num]))
+        return 0
+    if len(argv) >= 2 and argv[:2] == ["pr", "list"]:
+        _log({"kind": "list", "object_type": "pulls", "args": argv})
+        print(json.dumps(_load("pulls.json")))
+        return 0
+    if len(argv) >= 3 and argv[:2] == ["pr", "view"]:
+        num = argv[2]
+        _log({"kind": "detail", "object_type": "pull", "number": int(num), "args": argv})
+        details = _load("pr_details.json")
+        assert isinstance(details, dict)
+        if num not in details:
+            print(f"gh: pull {num} not found (HTTP 404)", file=sys.stderr)
+            return 1
+        print(json.dumps(details[num]))
+        return 0
+    print(f"fake gh: unexpected args {argv!r}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
