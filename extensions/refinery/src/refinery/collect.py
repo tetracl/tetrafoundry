@@ -4,18 +4,28 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import shutil
 import subprocess
+import tempfile
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from refinery.registry import find_project
 from refinery.summary import AGENT_SESSION_FOOTER, parse_summary
 
+_T = TypeVar("_T")
+
 SCHEMA = "refinery.records/1"
+CACHE_SCHEMA = "refinery.github_cache/1"
 _GH_LIST_LIMIT = 1000
+_PROJECT_NAME_RE = re.compile(r"^[a-z0-9-]+$")
+_ISSUE_URL_REPO_RE = re.compile(
+    r"^https?://[^/]+/([^/]+/[^/]+)/issues/\d+(?:$|[?#])", re.IGNORECASE
+)
 
 _KIT_VERSION_RE = re.compile(
     r"<!--\s*tetrafoundry\s+kit\s+v(?P<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b[^>]*-->"
@@ -297,20 +307,45 @@ def _normalize_checks(rollup: Any) -> str:
     return "pending" if has_pending else ("pass" if has_pass else "none")
 
 
-def _extract_blocked_by(raw_blocked: Any) -> list[int]:
+def _blocker_is_same_repo(node: dict[str, Any], repo: str | None) -> bool:
+    if repo is None:
+        return True
+    url = node.get("url")
+    if isinstance(url, str) and url:
+        m = _ISSUE_URL_REPO_RE.match(url.strip())
+        if m is not None:
+            return m.group(1).lower() == repo.lower()
+    rrepo = node.get("repository")
+    if isinstance(rrepo, dict):
+        owner = rrepo.get("owner")
+        login = owner.get("login") if isinstance(owner, dict) else owner
+        if isinstance(login, str) and isinstance(rrepo.get("name"), str):
+            return f"{login}/{rrepo['name']}".lower() == repo.lower()
+    return True
+
+
+def _extract_blocked_by(
+    raw_blocked: Any,
+    *,
+    repo: str | None = None,
+    issue_states: dict[int, str] | None = None,
+) -> list[int]:
     nodes = raw_blocked.get("nodes") if isinstance(raw_blocked, dict) else raw_blocked
     if not isinstance(nodes, list):
         return []
     out: set[int] = set()
     for n in nodes:
         if _is_int(n):
-            out.add(n)
-        elif (
-            isinstance(n, dict)
-            and _is_int(n.get("number"))
-            and str(n.get("state") or "OPEN").lower() != "closed"
-        ):
-            out.add(n["number"])
+            if issue_states is None or issue_states.get(n) != "closed":
+                out.add(n)
+        elif isinstance(n, dict) and _is_int(n.get("number")):
+            num = n["number"]
+            use_live = (
+                issue_states is not None and num in issue_states and _blocker_is_same_repo(n, repo)
+            )
+            state = issue_states[num] if use_live else str(n.get("state") or "OPEN").lower()
+            if state != "closed":
+                out.add(num)
     return sorted(out)
 
 
@@ -468,23 +503,222 @@ def _fetch_kit_version(repo: str) -> str | None:
     return match.group("version") if match else None
 
 
+def default_cache_dir() -> Path:
+    """Return the default cache directory for Refinery."""
+    raw = os.environ.get("REFINERY_CACHE_DIR", "").strip()
+    if raw:
+        return Path(os.path.expanduser(raw))
+    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+    base = Path(os.path.expanduser(xdg)) if xdg else (Path.home() / ".cache")
+    return base / "tetrafoundry-refinery"
+
+
+def _resolve_cache_dir(cache_dir: Path | None) -> Path:
+    if cache_dir is not None:
+        return Path(os.path.expanduser(str(cache_dir)))
+    return default_cache_dir()
+
+
+def _cache_file_path(cache_dir: Path, project: str) -> Path:
+    if not _PROJECT_NAME_RE.fullmatch(project):
+        raise CollectorInputError(f"invalid project name: {project!r}")
+    return cache_dir / "github" / f"{project}.json"
+
+
+def _cache_ts_key(dt: datetime) -> str:
+    return dt.astimezone(UTC).isoformat()
+
+
+def _field_list(fields: str) -> list[str]:
+    return sorted({f.strip() for f in fields.split(",") if f.strip()})
+
+
+def _empty_cache() -> dict[str, dict[str, dict[str, Any]]]:
+    return {"issues": {}, "pulls": {}}
+
+
+def _validate_cache_bucket(raw: Any) -> dict[str, dict[str, Any]] | None:
+    if not isinstance(raw, dict):
+        return None
+    bucket: dict[str, dict[str, Any]] = {}
+    for key, entry in raw.items():
+        if (
+            not isinstance(key, str)
+            or not (key.isascii() and key.isdigit() and str(int(key)) == key)
+            or not isinstance(entry, dict)
+        ):
+            return None
+        updated_at, fields, data = entry.get("updated_at"), entry.get("fields"), entry.get("data")
+        if (
+            not isinstance(updated_at, str)
+            or not updated_at
+            or not isinstance(fields, list)
+            or not all(isinstance(f, str) and f for f in fields)
+            or not isinstance(data, dict)
+        ):
+            return None
+        if "number" in data and (not _is_int(data["number"]) or data["number"] != int(key)):
+            return None
+        bucket[key] = {"updated_at": updated_at, "fields": sorted(set(fields)), "data": data}
+    return bucket
+
+
+def _load_cache(
+    cache_path: Path, *, project: str, repo: str
+) -> dict[str, dict[str, dict[str, Any]]]:
+    try:
+        if cache_path.is_symlink() or not cache_path.is_file():
+            return _empty_cache()
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return _empty_cache()
+    if (
+        not isinstance(raw, dict)
+        or raw.get("schema") != CACHE_SCHEMA
+        or raw.get("project") != project
+        or raw.get("repo") != repo
+    ):
+        return _empty_cache()
+    issues, pulls = (
+        _validate_cache_bucket(raw.get("issues")),
+        _validate_cache_bucket(raw.get("pulls")),
+    )
+    return (
+        {"issues": issues, "pulls": pulls}
+        if issues is not None and pulls is not None
+        else _empty_cache()
+    )
+
+
+def _save_cache(
+    cache_path: Path, *, project: str, repo: str, cache: dict[str, dict[str, dict[str, Any]]]
+) -> None:
+    serialized = json.dumps(
+        {
+            "schema": CACHE_SCHEMA,
+            "project": project,
+            "repo": repo,
+            "issues": cache["issues"],
+            "pulls": cache["pulls"],
+        },
+        sort_keys=True,
+        ensure_ascii=True,
+    )
+    tmp_path: Path | None = None
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{cache_path.name}.", suffix=".tmp", dir=cache_path.parent
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(serialized)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, cache_path)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    except OSError:
+        return
+
+
+def _cached_detail_valid(kind: str, data: dict[str, Any], req_fields: list[str]) -> bool:
+    for field in req_fields:
+        if field not in data:
+            return False
+        val = data[field]
+        if val is None:
+            continue
+        if field == "number" and not _is_int(val):
+            return False
+        if kind == "issue" and field == "blockedBy":
+            if not (
+                isinstance(val, list)
+                or (isinstance(val, dict) and isinstance(val.get("nodes"), list))
+            ):
+                return False
+        if kind == "pr" and field == "body" and not isinstance(val, str):
+            return False
+        if field in {"comments", "reviews", "statusCheckRollup"} and (
+            not isinstance(val, list) or not all(isinstance(item, dict) for item in val)
+        ):
+            return False
+    return True
+
+
+def _load_or_fetch_detail(
+    bucket: dict[str, dict[str, Any]],
+    *,
+    kind: str,
+    number: int,
+    repo: str,
+    updated_key: str,
+    fields: str,
+    extract: Callable[[dict[str, Any]], _T],
+) -> _T:
+    req = _field_list(fields)
+    entry = bucket.get(str(number))
+    if (
+        entry is not None
+        and entry["updated_at"] == updated_key
+        and set(req).issubset(entry["fields"])
+        and _cached_detail_valid(kind, entry["data"], req)
+    ):
+        try:
+            return extract(entry["data"])
+        except (CollectorError, KeyError, TypeError, ValueError):
+            pass
+    data = _gh_view(kind, number, repo, fields)
+    bucket[str(number)] = {"updated_at": updated_key, "fields": req, "data": data}
+    return extract(data)
+
+
+def _extract_pr_fields(
+    best_pr: dict[str, Any], pr_detail: dict[str, Any], *, merged_at: str | None
+) -> tuple[dict[str, Any], list[dict[str, Any]], int, list[str]]:
+    pstate = _pr_state(best_pr)
+    draft = bool(best_pr.get("isDraft", False))
+    body = pr_detail.get("body") if isinstance(pr_detail.get("body"), str) else ""
+    pr_record = {
+        "number": best_pr["number"],
+        "state": pstate,
+        "draft": draft,
+        "ready": pstate == "open" and not draft,
+        "merged_at": merged_at,
+        "checks": _normalize_checks(pr_detail.get("statusCheckRollup")),
+        "summary": parse_summary(body),
+    }
+    reviews, unparsed = _merge_pr_reviews(pr_detail.get("reviews"))
+    deviations = _parse_deviations(body)
+    return pr_record, reviews, unparsed, deviations
+
+
 def collect_github(
     vault: Path, project: str, *, since: str | None = None, cache_dir: Path | None = None
 ) -> dict[str, Any]:
     """Collect normalised ``refinery.records/1`` data for ``project`` via ``gh``."""
-    del cache_dir  # Persistent updated_at caching is added in M2.T3.
     since_dt = (
         _parse_ts(since, field="--since", exc_cls=CollectorInputError)
         if since is not None
         else None
     )
     repo = find_project(Path(vault), project)["repo"]
+    cache_path = _cache_file_path(_resolve_cache_dir(cache_dir), project)
+    cache = _load_cache(cache_path, project=project, repo=repo)
 
     kit_version = _fetch_kit_version(repo)
     raw_issues = _gh_list("issue", repo, "number,title,state,labels,updatedAt")
     pr_fields = "number,title,state,isDraft,mergedAt,updatedAt,closingIssuesReferences"
     raw_pulls = _gh_list("pr", repo, pr_fields)
 
+    issue_states: dict[int, str] = {}
+    current_issue_keys: dict[str, str] = {}
     milestone_issues: list[tuple[int, dict[str, Any]]] = []
     task_issues: list[tuple[int, int, str, dict[str, Any]]] = []
     exploration_issues: list[dict[str, Any]] = []
@@ -511,6 +745,8 @@ def collect_github(
                 issue.get("updatedAt"), field=f"issue #{issue['number']}.updatedAt"
             ),
         }
+        issue_states[norm["number"]] = norm["state"]
+        current_issue_keys[str(norm["number"])] = _cache_ts_key(norm["updated_dt"])
         if "milestone" in labels and (m := _MILESTONE_TITLE_RE.match(title)):
             milestone_issues.append((int(m.group("num")), norm))
         if "task" in labels and (tm := _TASK_TITLE_RE.match(title)):
@@ -520,6 +756,7 @@ def collect_github(
         if "decision" in labels:
             decision_issues[norm["number"]] = norm
 
+    current_pr_keys: dict[str, str] = {}
     prs_by_issue: dict[int, list[dict[str, Any]]] = {}
     adr_prs: list[tuple[str, dict[str, Any]]] = []
     for pr in raw_pulls:
@@ -530,6 +767,7 @@ def collect_github(
             "updated_dt": _parse_ts(pr.get("updatedAt"), field=f"pr #{pr['number']}.updatedAt"),
             "closing_nums": _closing_issues(pr, repo),
         }
+        current_pr_keys[str(pr_rec["number"])] = _cache_ts_key(pr_rec["updated_dt"])
         for num in pr_rec["closing_nums"]:
             prs_by_issue.setdefault(num, []).append(pr_rec)
         if adr_m := _ADR_TITLE_RE.match(str(pr.get("title") or "").strip()):
@@ -563,33 +801,40 @@ def collect_github(
         eff_dt = max(issue["updated_dt"], best_pr["updated_dt"]) if best_pr else issue["updated_dt"]
         if since_dt is not None and eff_dt < since_dt:
             continue
-        detail = _gh_view("issue", issue["number"], repo, "number,blockedBy,comments")
+        blocked_by, stop_notes = _load_or_fetch_detail(
+            cache["issues"],
+            kind="issue",
+            number=issue["number"],
+            repo=repo,
+            updated_key=_cache_ts_key(issue["updated_dt"]),
+            fields="number,blockedBy,comments",
+            extract=lambda d: (
+                _extract_blocked_by(d.get("blockedBy"), repo=repo, issue_states=issue_states),
+                _extract_stop_notes(d.get("comments")),
+            ),
+        )
         pr_record: dict[str, Any] | None = None
         reviews: list[dict[str, Any]] = []
         deviations: list[str] = []
         if best_pr is not None:
-            pr_view_fields = "number,body,statusCheckRollup,reviews"
-            pr_detail = _gh_view("pr", best_pr["number"], repo, pr_view_fields)
-            pstate = _pr_state(best_pr)
             merged_raw = best_pr.get("mergedAt")
-            draft = bool(best_pr.get("isDraft", False))
-            body = pr_detail.get("body") if isinstance(pr_detail.get("body"), str) else ""
-            pr_record = {
-                "number": best_pr["number"],
-                "state": pstate,
-                "draft": draft,
-                "ready": pstate == "open" and not draft,
-                "merged_at": _fmt_utc(
-                    _parse_ts(merged_raw, field=f"pr #{best_pr['number']}.mergedAt")
-                )
+            merged_at = (
+                _fmt_utc(_parse_ts(merged_raw, field=f"pr #{best_pr['number']}.mergedAt"))
                 if merged_raw
-                else None,
-                "checks": _normalize_checks(pr_detail.get("statusCheckRollup")),
-                "summary": parse_summary(body),
-            }
-            reviews, unparsed = _merge_pr_reviews(pr_detail.get("reviews"))
+                else None
+            )
+            pr_record, reviews, unparsed, deviations = _load_or_fetch_detail(
+                cache["pulls"],
+                kind="pr",
+                number=best_pr["number"],
+                repo=repo,
+                updated_key=_cache_ts_key(best_pr["updated_dt"]),
+                fields="number,body,statusCheckRollup,reviews",
+                extract=lambda d, pr=best_pr, m_at=merged_at: _extract_pr_fields(
+                    pr, d, merged_at=m_at
+                ),
+            )
             unparsed_review_lines += unparsed
-            deviations = _parse_deviations(body)
         tasks.append(
             {
                 "id": task_id,
@@ -597,8 +842,8 @@ def collect_github(
                 "title": issue["title"],
                 "state": issue["state"],
                 "labels": issue["labels"],
-                "blocked_by": _extract_blocked_by(detail.get("blockedBy")),
-                "stop_notes": _extract_stop_notes(detail.get("comments")),
+                "blocked_by": blocked_by,
+                "stop_notes": stop_notes,
                 "pr": pr_record,
                 "reviews": reviews,
                 "deviations": deviations,
@@ -612,8 +857,17 @@ def collect_github(
             continue
         summary: dict[str, Any] | None = None
         if issue["state"] == "closed":
-            detail = _gh_view("issue", issue["number"], repo, "number,comments")
-            summary = _extract_exploration_summary(issue["state"], detail.get("comments"))
+            summary = _load_or_fetch_detail(
+                cache["issues"],
+                kind="issue",
+                number=issue["number"],
+                repo=repo,
+                updated_key=_cache_ts_key(issue["updated_dt"]),
+                fields="number,comments",
+                extract=lambda d, st=issue["state"]: _extract_exploration_summary(
+                    st, d.get("comments")
+                ),
+            )
         explorations.append(
             {
                 "issue": issue["number"],
@@ -671,6 +925,16 @@ def collect_github(
         [rec for rec, dt in dec_entries if since_dt is None or dt >= since_dt],
         key=lambda d: (d["issue"] is None, d["issue"] or 0, d["adr"] or "", d["title"]),
     )
+
+    pruned_cache = {
+        "issues": {
+            k: v for k, v in cache["issues"].items() if current_issue_keys.get(k) == v["updated_at"]
+        },
+        "pulls": {
+            k: v for k, v in cache["pulls"].items() if current_pr_keys.get(k) == v["updated_at"]
+        },
+    }
+    _save_cache(cache_path, project=project, repo=repo, cache=pruned_cache)
 
     return {
         "schema": SCHEMA,
