@@ -8,24 +8,24 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
 from refinery.registry import find_project
 from refinery.summary import AGENT_SESSION_FOOTER, parse_summary
 
-_T = TypeVar("_T")
-
 SCHEMA = "refinery.records/1"
 CACHE_SCHEMA = "refinery.github_cache/1"
 _GH_LIST_LIMIT = 1000
-_PROJECT_NAME_RE = re.compile(r"^[a-z0-9-]+$")
 _ISSUE_URL_REPO_RE = re.compile(
     r"^https?://[^/]+/([^/]+/[^/]+)/issues/\d+(?:$|[?#])", re.IGNORECASE
 )
+_SUMMARY_SECTIONS = frozenset({"achieved", "approach", "tried", "issues"})
+_FINDING_STATUSES = frozenset({"confirmed", "withdrawn", "fixed"})
 
 _KIT_VERSION_RE = re.compile(
     r"<!--\s*tetrafoundry\s+kit\s+v(?P<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b[^>]*-->"
@@ -307,9 +307,7 @@ def _normalize_checks(rollup: Any) -> str:
     return "pending" if has_pending else ("pass" if has_pass else "none")
 
 
-def _blocker_is_same_repo(node: dict[str, Any], repo: str | None) -> bool:
-    if repo is None:
-        return True
+def _blocker_is_same_repo(node: dict[str, Any], repo: str) -> bool:
     url = node.get("url")
     if isinstance(url, str) and url:
         m = _ISSUE_URL_REPO_RE.match(url.strip())
@@ -321,31 +319,38 @@ def _blocker_is_same_repo(node: dict[str, Any], repo: str | None) -> bool:
         login = owner.get("login") if isinstance(owner, dict) else owner
         if isinstance(login, str) and isinstance(rrepo.get("name"), str):
             return f"{login}/{rrepo['name']}".lower() == repo.lower()
-    return True
+    return False
 
 
-def _extract_blocked_by(
-    raw_blocked: Any,
-    *,
-    repo: str | None = None,
-    issue_states: dict[int, str] | None = None,
-) -> list[int]:
+def _extract_blocker_entries(raw_blocked: Any, *, repo: str) -> list[dict[str, Any]]:
     nodes = raw_blocked.get("nodes") if isinstance(raw_blocked, dict) else raw_blocked
     if not isinstance(nodes, list):
         return []
-    out: set[int] = set()
+    entries: list[dict[str, Any]] = []
     for n in nodes:
         if _is_int(n):
-            if issue_states is None or issue_states.get(n) != "closed":
-                out.add(n)
+            entries.append({"number": n, "state": "open", "same_repo": False})
         elif isinstance(n, dict) and _is_int(n.get("number")):
-            num = n["number"]
-            use_live = (
-                issue_states is not None and num in issue_states and _blocker_is_same_repo(n, repo)
+            state = "closed" if str(n.get("state") or "OPEN").lower() == "closed" else "open"
+            entries.append(
+                {
+                    "number": n["number"],
+                    "state": state,
+                    "same_repo": _blocker_is_same_repo(n, repo),
+                }
             )
-            state = issue_states[num] if use_live else str(n.get("state") or "OPEN").lower()
-            if state != "closed":
-                out.add(num)
+    return entries
+
+
+def _resolve_blocked_by(
+    entries: list[dict[str, Any]], *, issue_states: dict[int, str]
+) -> list[int]:
+    out: set[int] = set()
+    for b in entries:
+        num = b["number"]
+        state = issue_states[num] if (b["same_repo"] and num in issue_states) else b["state"]
+        if state != "closed":
+            out.add(num)
     return sorted(out)
 
 
@@ -505,102 +510,149 @@ def _fetch_kit_version(repo: str) -> str | None:
 
 def default_cache_dir() -> Path:
     """Return the default cache directory for Refinery."""
-    raw = os.environ.get("REFINERY_CACHE_DIR", "").strip()
-    if raw:
+    if raw := os.environ.get("REFINERY_CACHE_DIR", "").strip():
         return Path(os.path.expanduser(raw))
     xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
-    base = Path(os.path.expanduser(xdg)) if xdg else (Path.home() / ".cache")
+    xdg_path = Path(os.path.expanduser(xdg)) if xdg else None
+    base = xdg_path if xdg_path and xdg_path.is_absolute() else Path.home() / ".cache"
     return base / "tetrafoundry-refinery"
 
 
-def _resolve_cache_dir(cache_dir: Path | None) -> Path:
-    if cache_dir is not None:
-        return Path(os.path.expanduser(str(cache_dir)))
-    return default_cache_dir()
+def _valid_iso_utc(raw: Any) -> bool:
+    if not isinstance(raw, str) or not _ISO_UTC_RE.fullmatch(raw):
+        return False
+    try:
+        datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
 
 
-def _cache_file_path(cache_dir: Path, project: str) -> Path:
-    if not _PROJECT_NAME_RE.fullmatch(project):
-        raise CollectorInputError(f"invalid project name: {project!r}")
-    return cache_dir / "github" / f"{project}.json"
+def _valid_summary(obj: Any) -> bool:
+    if not isinstance(obj, dict) or obj.get("schema") != "refinery.summary/1":
+        return False
+    sec, probs = obj.get("sections"), obj.get("problems")
+    return (
+        isinstance(sec, dict)
+        and set(sec) == _SUMMARY_SECTIONS
+        and all(v is None or isinstance(v, str) for v in sec.values())
+        and isinstance(probs, list)
+        and all(
+            isinstance(p, dict)
+            and set(p) == {"section", "kind"}
+            and p["section"] in _SUMMARY_SECTIONS
+            and p["kind"] in {"missing", "empty", "too_long"}
+            for p in probs
+        )
+    )
 
 
-def _cache_ts_key(dt: datetime) -> str:
-    return dt.astimezone(UTC).isoformat()
+def _valid_issue_cache_entry(e: Any) -> bool:
+    if not (
+        isinstance(e, dict)
+        and isinstance(e.get("updated_at"), str)
+        and e["updated_at"]
+        and set(e) <= {"updated_at", "task", "exploration_summary"}
+        and ("task" in e or "exploration_summary" in e)
+    ):
+        return False
+    if "task" in e:
+        t = e["task"]
+        if not (isinstance(t, dict) and set(t) == {"blocked_by", "stop_notes"}):
+            return False
+        bs, ns = t["blocked_by"], t["stop_notes"]
+        ok_b = isinstance(bs, list) and all(
+            isinstance(b, dict)
+            and set(b) == {"number", "state", "same_repo"}
+            and _is_int(b["number"])
+            and b["state"] in {"open", "closed"}
+            and isinstance(b["same_repo"], bool)
+            for b in bs
+        )
+        ok_n = isinstance(ns, list) and all(
+            isinstance(n, dict)
+            and set(n) == {"comment", "created"}
+            and _is_int(n["comment"])
+            and _valid_iso_utc(n["created"])
+            for n in ns
+        )
+        if not (ok_b and ok_n):
+            return False
+    exp = e.get("exploration_summary")
+    return exp is None or _valid_summary(exp)
 
 
-def _field_list(fields: str) -> list[str]:
-    return sorted({f.strip() for f in fields.split(",") if f.strip()})
+def _valid_pr_cache_entry(e: Any) -> bool:
+    keys = {"updated_at", "summary", "reviews", "unparsed_review_lines", "deviations"}
+    return (
+        isinstance(e, dict)
+        and set(e) == keys
+        and isinstance(e["updated_at"], str)
+        and bool(e["updated_at"])
+        and _valid_summary(e["summary"])
+        and _is_int(e["unparsed_review_lines"])
+        and e["unparsed_review_lines"] >= 0
+        and isinstance(e["deviations"], list)
+        and all(isinstance(d, str) for d in e["deviations"])
+        and isinstance(e["reviews"], list)
+        and all(
+            isinstance(r, dict)
+            and set(r) == {"round", "findings"}
+            and _is_int(r["round"])
+            and isinstance(r["findings"], list)
+            and all(
+                isinstance(f, dict)
+                and set(f) == {"id", "severity", "status"}
+                and isinstance(f["id"], str)
+                and f["severity"] in _SEVERITIES
+                and f["status"] in _FINDING_STATUSES
+                for f in r["findings"]
+            )
+            for r in e["reviews"]
+        )
+    )
 
 
-def _empty_cache() -> dict[str, dict[str, dict[str, Any]]]:
-    return {"issues": {}, "pulls": {}}
-
-
-def _validate_cache_bucket(raw: Any) -> dict[str, dict[str, Any]] | None:
+def _validate_cache_bucket(
+    raw: Any, validator: Callable[[Any], bool]
+) -> dict[str, dict[str, Any]] | None:
     if not isinstance(raw, dict):
         return None
-    bucket: dict[str, dict[str, Any]] = {}
-    for key, entry in raw.items():
-        if (
-            not isinstance(key, str)
-            or not (key.isascii() and key.isdigit() and str(int(key)) == key)
-            or not isinstance(entry, dict)
-        ):
+    for k, v in raw.items():
+        if not (isinstance(k, str) and k.isascii() and k.isdigit() and str(int(k)) == k):
             return None
-        updated_at, fields, data = entry.get("updated_at"), entry.get("fields"), entry.get("data")
-        if (
-            not isinstance(updated_at, str)
-            or not updated_at
-            or not isinstance(fields, list)
-            or not all(isinstance(f, str) and f for f in fields)
-            or not isinstance(data, dict)
-        ):
+        if not validator(v):
             return None
-        if "number" in data and (not _is_int(data["number"]) or data["number"] != int(key)):
-            return None
-        bucket[key] = {"updated_at": updated_at, "fields": sorted(set(fields)), "data": data}
-    return bucket
+    return dict(raw)
 
 
 def _load_cache(
     cache_path: Path, *, project: str, repo: str
 ) -> dict[str, dict[str, dict[str, Any]]]:
+    empty: dict[str, dict[str, dict[str, Any]]] = {"issues": {}, "pulls": {}}
     try:
         if cache_path.is_symlink() or not cache_path.is_file():
-            return _empty_cache()
+            return empty
         raw = json.loads(cache_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return _empty_cache()
-    if (
-        not isinstance(raw, dict)
-        or raw.get("schema") != CACHE_SCHEMA
-        or raw.get("project") != project
-        or raw.get("repo") != repo
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError):
+        return empty
+    if not (
+        isinstance(raw, dict)
+        and raw.get("schema") == CACHE_SCHEMA
+        and raw.get("project") == project
+        and raw.get("repo") == repo
     ):
-        return _empty_cache()
-    issues, pulls = (
-        _validate_cache_bucket(raw.get("issues")),
-        _validate_cache_bucket(raw.get("pulls")),
-    )
-    return (
-        {"issues": issues, "pulls": pulls}
-        if issues is not None and pulls is not None
-        else _empty_cache()
-    )
+        return empty
+    issues = _validate_cache_bucket(raw.get("issues"), _valid_issue_cache_entry)
+    pulls = _validate_cache_bucket(raw.get("pulls"), _valid_pr_cache_entry)
+    return {"issues": issues, "pulls": pulls} if issues is not None and pulls is not None else empty
 
 
 def _save_cache(
     cache_path: Path, *, project: str, repo: str, cache: dict[str, dict[str, dict[str, Any]]]
 ) -> None:
     serialized = json.dumps(
-        {
-            "schema": CACHE_SCHEMA,
-            "project": project,
-            "repo": repo,
-            "issues": cache["issues"],
-            "pulls": cache["pulls"],
-        },
+        {"schema": CACHE_SCHEMA, "project": project, "repo": repo, **cache},
         sort_keys=True,
         ensure_ascii=True,
     )
@@ -620,83 +672,10 @@ def _save_cache(
             tmp_path = None
         finally:
             if tmp_path is not None:
-                try:
-                    tmp_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-    except OSError:
-        return
-
-
-def _cached_detail_valid(kind: str, data: dict[str, Any], req_fields: list[str]) -> bool:
-    for field in req_fields:
-        if field not in data:
-            return False
-        val = data[field]
-        if val is None:
-            continue
-        if field == "number" and not _is_int(val):
-            return False
-        if kind == "issue" and field == "blockedBy":
-            if not (
-                isinstance(val, list)
-                or (isinstance(val, dict) and isinstance(val.get("nodes"), list))
-            ):
-                return False
-        if kind == "pr" and field == "body" and not isinstance(val, str):
-            return False
-        if field in {"comments", "reviews", "statusCheckRollup"} and (
-            not isinstance(val, list) or not all(isinstance(item, dict) for item in val)
-        ):
-            return False
-    return True
-
-
-def _load_or_fetch_detail(
-    bucket: dict[str, dict[str, Any]],
-    *,
-    kind: str,
-    number: int,
-    repo: str,
-    updated_key: str,
-    fields: str,
-    extract: Callable[[dict[str, Any]], _T],
-) -> _T:
-    req = _field_list(fields)
-    entry = bucket.get(str(number))
-    if (
-        entry is not None
-        and entry["updated_at"] == updated_key
-        and set(req).issubset(entry["fields"])
-        and _cached_detail_valid(kind, entry["data"], req)
-    ):
-        try:
-            return extract(entry["data"])
-        except (CollectorError, KeyError, TypeError, ValueError):
-            pass
-    data = _gh_view(kind, number, repo, fields)
-    bucket[str(number)] = {"updated_at": updated_key, "fields": req, "data": data}
-    return extract(data)
-
-
-def _extract_pr_fields(
-    best_pr: dict[str, Any], pr_detail: dict[str, Any], *, merged_at: str | None
-) -> tuple[dict[str, Any], list[dict[str, Any]], int, list[str]]:
-    pstate = _pr_state(best_pr)
-    draft = bool(best_pr.get("isDraft", False))
-    body = pr_detail.get("body") if isinstance(pr_detail.get("body"), str) else ""
-    pr_record = {
-        "number": best_pr["number"],
-        "state": pstate,
-        "draft": draft,
-        "ready": pstate == "open" and not draft,
-        "merged_at": merged_at,
-        "checks": _normalize_checks(pr_detail.get("statusCheckRollup")),
-        "summary": parse_summary(body),
-    }
-    reviews, unparsed = _merge_pr_reviews(pr_detail.get("reviews"))
-    deviations = _parse_deviations(body)
-    return pr_record, reviews, unparsed, deviations
+                tmp_path.unlink(missing_ok=True)
+    except OSError as exc:
+        reason = exc.strerror or type(exc).__name__
+        sys.stderr.write(f"tf-refinery collect github: warning: could not write cache ({reason})\n")
 
 
 def collect_github(
@@ -708,13 +687,21 @@ def collect_github(
         if since is not None
         else None
     )
-    repo = find_project(Path(vault), project)["repo"]
-    cache_path = _cache_file_path(_resolve_cache_dir(cache_dir), project)
+    vault_path = Path(vault)
+    repo = find_project(vault_path, project)["repo"]
+    resolved_cache = (
+        Path(os.path.expanduser(str(cache_dir))) if cache_dir is not None else default_cache_dir()
+    )
+    cache_path = resolved_cache / "github" / f"{project}.json"
+    if cache_path.resolve().is_relative_to(vault_path.resolve()):
+        raise CollectorInputError("cache directory must be outside REFINERY_VAULT")
     cache = _load_cache(cache_path, project=project, repo=repo)
 
     kit_version = _fetch_kit_version(repo)
     raw_issues = _gh_list("issue", repo, "number,title,state,labels,updatedAt")
-    pr_fields = "number,title,state,isDraft,mergedAt,updatedAt,closingIssuesReferences"
+    pr_fields = (
+        "number,title,state,isDraft,mergedAt,updatedAt,closingIssuesReferences,statusCheckRollup"
+    )
     raw_pulls = _gh_list("pr", repo, pr_fields)
 
     issue_states: dict[int, str] = {}
@@ -746,7 +733,7 @@ def collect_github(
             ),
         }
         issue_states[norm["number"]] = norm["state"]
-        current_issue_keys[str(norm["number"])] = _cache_ts_key(norm["updated_dt"])
+        current_issue_keys[str(norm["number"])] = norm["updated_dt"].astimezone(UTC).isoformat()
         if "milestone" in labels and (m := _MILESTONE_TITLE_RE.match(title)):
             milestone_issues.append((int(m.group("num")), norm))
         if "task" in labels and (tm := _TASK_TITLE_RE.match(title)):
@@ -767,7 +754,7 @@ def collect_github(
             "updated_dt": _parse_ts(pr.get("updatedAt"), field=f"pr #{pr['number']}.updatedAt"),
             "closing_nums": _closing_issues(pr, repo),
         }
-        current_pr_keys[str(pr_rec["number"])] = _cache_ts_key(pr_rec["updated_dt"])
+        current_pr_keys[str(pr_rec["number"])] = pr_rec["updated_dt"].astimezone(UTC).isoformat()
         for num in pr_rec["closing_nums"]:
             prs_by_issue.setdefault(num, []).append(pr_rec)
         if adr_m := _ADR_TITLE_RE.match(str(pr.get("title") or "").strip()):
@@ -801,18 +788,26 @@ def collect_github(
         eff_dt = max(issue["updated_dt"], best_pr["updated_dt"]) if best_pr else issue["updated_dt"]
         if since_dt is not None and eff_dt < since_dt:
             continue
-        blocked_by, stop_notes = _load_or_fetch_detail(
-            cache["issues"],
-            kind="issue",
-            number=issue["number"],
-            repo=repo,
-            updated_key=_cache_ts_key(issue["updated_dt"]),
-            fields="number,blockedBy,comments",
-            extract=lambda d: (
-                _extract_blocked_by(d.get("blockedBy"), repo=repo, issue_states=issue_states),
-                _extract_stop_notes(d.get("comments")),
-            ),
-        )
+        ikey = str(issue["number"])
+        iupd = current_issue_keys[ikey]
+        ientry = cache["issues"].get(ikey)
+        if ientry is not None and ientry["updated_at"] == iupd and "task" in ientry:
+            task_cached = ientry["task"]
+        else:
+            detail = _gh_view("issue", issue["number"], repo, "number,blockedBy,comments")
+            task_cached = {
+                "blocked_by": _extract_blocker_entries(detail.get("blockedBy"), repo=repo),
+                "stop_notes": _extract_stop_notes(detail.get("comments")),
+            }
+            updated_entry = dict(ientry) if (ientry and ientry["updated_at"] == iupd) else {}
+            updated_entry.update({"updated_at": iupd, "task": task_cached})
+            if issue["state"] == "closed" and "exploration" in issue["labels"]:
+                updated_entry["exploration_summary"] = _extract_exploration_summary(
+                    issue["state"], detail.get("comments")
+                )
+            cache["issues"][ikey] = updated_entry
+        blocked_by = _resolve_blocked_by(task_cached["blocked_by"], issue_states=issue_states)
+        stop_notes = task_cached["stop_notes"]
         pr_record: dict[str, Any] | None = None
         reviews: list[dict[str, Any]] = []
         deviations: list[str] = []
@@ -823,18 +818,33 @@ def collect_github(
                 if merged_raw
                 else None
             )
-            pr_record, reviews, unparsed, deviations = _load_or_fetch_detail(
-                cache["pulls"],
-                kind="pr",
-                number=best_pr["number"],
-                repo=repo,
-                updated_key=_cache_ts_key(best_pr["updated_dt"]),
-                fields="number,body,statusCheckRollup,reviews",
-                extract=lambda d, pr=best_pr, m_at=merged_at: _extract_pr_fields(
-                    pr, d, merged_at=m_at
-                ),
-            )
-            unparsed_review_lines += unparsed
+            pkey = str(best_pr["number"])
+            pupd = current_pr_keys[pkey]
+            pentry = cache["pulls"].get(pkey)
+            if pentry is None or pentry["updated_at"] != pupd:
+                pr_detail = _gh_view("pr", best_pr["number"], repo, "number,body,reviews")
+                body = pr_detail.get("body") if isinstance(pr_detail.get("body"), str) else ""
+                p_reviews, p_unparsed = _merge_pr_reviews(pr_detail.get("reviews"))
+                pentry = {
+                    "updated_at": pupd,
+                    "summary": parse_summary(body),
+                    "reviews": p_reviews,
+                    "unparsed_review_lines": p_unparsed,
+                    "deviations": _parse_deviations(body),
+                }
+                cache["pulls"][pkey] = pentry
+            pstate, draft = _pr_state(best_pr), bool(best_pr.get("isDraft", False))
+            pr_record = {
+                "number": best_pr["number"],
+                "state": pstate,
+                "draft": draft,
+                "ready": pstate == "open" and not draft,
+                "merged_at": merged_at,
+                "checks": _normalize_checks(best_pr.get("statusCheckRollup")),
+                "summary": pentry["summary"],
+            }
+            reviews, deviations = pentry["reviews"], pentry["deviations"]
+            unparsed_review_lines += pentry["unparsed_review_lines"]
         tasks.append(
             {
                 "id": task_id,
@@ -857,17 +867,17 @@ def collect_github(
             continue
         summary: dict[str, Any] | None = None
         if issue["state"] == "closed":
-            summary = _load_or_fetch_detail(
-                cache["issues"],
-                kind="issue",
-                number=issue["number"],
-                repo=repo,
-                updated_key=_cache_ts_key(issue["updated_dt"]),
-                fields="number,comments",
-                extract=lambda d, st=issue["state"]: _extract_exploration_summary(
-                    st, d.get("comments")
-                ),
-            )
+            ekey = str(issue["number"])
+            eupd = current_issue_keys[ekey]
+            eentry = cache["issues"].get(ekey)
+            if eentry and eentry["updated_at"] == eupd and "exploration_summary" in eentry:
+                summary = eentry["exploration_summary"]
+            else:
+                detail = _gh_view("issue", issue["number"], repo, "number,comments")
+                summary = _extract_exploration_summary(issue["state"], detail.get("comments"))
+                updated_entry = dict(eentry) if (eentry and eentry["updated_at"] == eupd) else {}
+                updated_entry.update({"updated_at": eupd, "exploration_summary": summary})
+                cache["issues"][ekey] = updated_entry
         explorations.append(
             {
                 "issue": issue["number"],

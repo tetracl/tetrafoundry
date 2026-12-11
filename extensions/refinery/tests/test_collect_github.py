@@ -352,6 +352,7 @@ def test_collect_github_edge_cases(tmp_path: Path) -> None:
                     "mergedAt": None,
                     "updatedAt": "2026-12-10T01:30:00Z",
                     "closingIssuesReferences": [{"number": 1}],
+                    "statusCheckRollup": [{"__typename": "StatusContext", "state": "FAILURE"}],
                 },
             ]
         ),
@@ -395,120 +396,135 @@ def test_collect_github_edge_cases(tmp_path: Path) -> None:
 
 
 def _read_calls(log_path: Path) -> list[dict[str, Any]]:
-    return [
-        json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()
-    ]
+    return [json.loads(x) for x in log_path.read_text(encoding="utf-8").splitlines() if x.strip()]
 
 
-def _copy_fixtures(dest: Path) -> Path:
-    dest.mkdir(parents=True, exist_ok=True)
-    for name in (
-        "agents_md.json",
-        "issues.json",
-        "issue_details.json",
-        "pulls.json",
-        "pr_details.json",
-    ):
-        shutil.copy2(FIXTURES_DIR / name, dest / name)
-    return dest
+def _write_json(path: Path, obj: Any) -> None:
+    path.write_text(json.dumps(obj), encoding="utf-8")
 
 
-def _cache_bytes(
-    *,
-    schema: str = CACHE_SCHEMA,
-    project: str = "example",
-    repo: str = "owner/example",
-    issues: Any = None,
-    pulls: Any = None,
-) -> bytes:
-    return json.dumps(
-        {
-            "schema": schema,
-            "project": project,
-            "repo": repo,
-            "issues": {} if issues is None else issues,
-            "pulls": {} if pulls is None else pulls,
+def _cache_bytes(**kw: Any) -> bytes:
+    base: dict[str, Any] = {
+        "schema": CACHE_SCHEMA,
+        "project": "example",
+        "repo": "owner/example",
+        "issues": {},
+        "pulls": {},
+    }
+    base.update(kw)
+    return json.dumps(base).encode()
+
+
+def _poisoned_issue_3() -> dict[str, Any]:
+    return {
+        "3": {
+            "updated_at": "2026-12-09T09:00:00+00:00",
+            "task": {"blocked_by": [], "stop_notes": []},
         }
-    ).encode()
+    }
 
 
 def test_cache_partial_invalidation_and_blocker_refresh(tmp_path: Path) -> None:
-    fx = _copy_fixtures(tmp_path / "fx")
-    cache_dir = tmp_path / "cache"
+    fx, cache_dir = tmp_path / "fx", tmp_path / "cache"
+    fx.mkdir()
+    for name in ("agents_md", "issues", "issue_details", "pulls", "pr_details"):
+        shutil.copy2(FIXTURES_DIR / f"{name}.json", fx / f"{name}.json")
 
-    def _collect(log_name: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        lp = tmp_path / log_name
+    # Local #2 and #6 are CLOSED; only same-repo #5 (matching URL) should track local state.
+    issue_details = json.loads((fx / "issue_details.json").read_text(encoding="utf-8"))
+    issue_details["3"]["blockedBy"]["nodes"] = [
+        {"number": 5, "state": "OPEN", "url": "https://github.com/owner/example/issues/5"},
+        {"number": 6, "state": "OPEN", "url": "https://github.com/other/repo/issues/6"},
+        {"number": 2, "state": "OPEN"},
+    ]
+    _write_json(fx / "issue_details.json", issue_details)
+
+    def _collect(log: str) -> tuple[dict[str, Any], list[tuple[str, int]]]:
+        lp = tmp_path / log
         p = _run_cli(
             tmp_path, "--project", "example", fixtures=fx, cache_dir=cache_dir, log_path=lp
         )
         assert p.returncode == 0 and p.stderr == "", p.stderr
-        return json.loads(p.stdout), _read_calls(lp)
+        calls = _read_calls(lp)
+        return json.loads(p.stdout), [
+            (c["object_type"], c["number"]) for c in calls if c["kind"] == "detail"
+        ]
 
-    # Run 1: cold fetch populates cache (3 list + 5 detail).
-    _, calls1 = _collect("r1.jsonl")
-    assert len(calls1) == 8
+    # Run 1: cold fetch populates minimal normalized cache (no URLs or raw comment prose).
+    data1, det1 = _collect("r1.jsonl")
+    assert len(det1) == 5
+    assert next(t for t in data1["tasks"] if t["issue"] == 3)["blocked_by"] == [2, 5, 6]
+    cache_text = (cache_dir / "github" / "example.json").read_text(encoding="utf-8")
+    assert "github.com" not in cache_text and "Stopped awaiting" not in cache_text
+
+    # CI check transition on PR #11 without bumping updatedAt refreshes checks with 0 detail calls.
+    pulls = json.loads((fx / "pulls.json").read_text(encoding="utf-8"))
+    next(pr for pr in pulls if pr["number"] == 11)["statusCheckRollup"] = [
+        {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    ]
+    _write_json(fx / "pulls.json", pulls)
+    data_ci, det_ci = _collect("r_ci.jsonl")
+    assert (
+        det_ci == []
+        and next(t for t in data_ci["tasks"] if t["issue"] == 3)["pr"]["checks"] == "pass"
+    )
 
     # Bump updatedAt on task issue #3 only -> only issue #3 detail is refetched.
     issues = json.loads((fx / "issues.json").read_text(encoding="utf-8"))
     next(i for i in issues if i["number"] == 3)["updatedAt"] = "2026-12-10T09:00:00Z"
-    (fx / "issues.json").write_text(json.dumps(issues), encoding="utf-8")
-    issue_details = json.loads((fx / "issue_details.json").read_text(encoding="utf-8"))
+    _write_json(fx / "issues.json", issues)
     issue_details["3"]["comments"].append(
         {
-            "id": "IC_9004",
             "url": "https://github.com/owner/example/issues/3#issuecomment-9004",
             "createdAt": "2026-12-10T08:55:00Z",
             "body": "Second stop note.\n\n*Posted by an agent session.*",
         }
     )
-    (fx / "issue_details.json").write_text(json.dumps(issue_details), encoding="utf-8")
-
-    data2, calls2 = _collect("r2.jsonl")
-    assert [(c["object_type"], c["number"]) for c in calls2 if c["kind"] == "detail"] == [
-        ("issue", 3)
+    _write_json(fx / "issue_details.json", issue_details)
+    data2, det2 = _collect("r2.jsonl")
+    assert det2 == [("issue", 3)]
+    assert [
+        n["comment"] for n in next(t for t in data2["tasks"] if t["issue"] == 3)["stop_notes"]
+    ] == [
+        9001,
+        9004,
     ]
-    t1 = next(t for t in data2["tasks"] if t["issue"] == 3)
-    assert [n["comment"] for n in t1["stop_notes"]] == [9001, 9004]
 
     # Bump updatedAt on PR #11 only -> only PR #11 detail is refetched.
-    pulls = json.loads((fx / "pulls.json").read_text(encoding="utf-8"))
     next(pr for pr in pulls if pr["number"] == 11)["updatedAt"] = "2026-12-10T10:00:00Z"
-    (fx / "pulls.json").write_text(json.dumps(pulls), encoding="utf-8")
+    _write_json(fx / "pulls.json", pulls)
     pr_details = json.loads((fx / "pr_details.json").read_text(encoding="utf-8"))
-    pr_details["11"]["statusCheckRollup"] = [
-        {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    pr_details["11"]["reviews"] = [
+        {
+            "submittedAt": "2026-12-10T09:50:00Z",
+            "body": "## Review Round 1\n- `R1` | note | a.py:1 | Nit | confirmed",
+        }
     ]
-    (fx / "pr_details.json").write_text(json.dumps(pr_details), encoding="utf-8")
-
-    data3, calls3 = _collect("r3.jsonl")
-    assert [(c["object_type"], c["number"]) for c in calls3 if c["kind"] == "detail"] == [
-        ("pull", 11)
+    _write_json(fx / "pr_details.json", pr_details)
+    data3, det3 = _collect("r3.jsonl")
+    assert det3 == [("pull", 11)]
+    assert next(t for t in data3["tasks"] if t["issue"] == 3)["reviews"] == [
+        {"round": 1, "findings": [{"id": "R1", "severity": "note", "status": "confirmed"}]}
     ]
-    assert next(t for t in data3["tasks"] if t["issue"] == 3)["pr"]["checks"] == "pass"
 
     # Bump updatedAt on closed exploration #4 -> only issue #4 detail is refetched.
     next(i for i in issues if i["number"] == 4)["updatedAt"] = "2026-12-10T11:00:00Z"
-    (fx / "issues.json").write_text(json.dumps(issues), encoding="utf-8")
+    _write_json(fx / "issues.json", issues)
     issue_details["4"]["comments"][0]["body"] = (
         "## What was achieved\nUpdated ordering.\n## Approach and why\nSparse.\n"
         "## Tried and dropped\nNone.\n## Known issues and risks\nNone.\n"
     )
-    (fx / "issue_details.json").write_text(json.dumps(issue_details), encoding="utf-8")
-
-    data4, calls4 = _collect("r4.jsonl")
-    assert [(c["object_type"], c["number"]) for c in calls4 if c["kind"] == "detail"] == [
-        ("issue", 4)
-    ]
+    _write_json(fx / "issue_details.json", issue_details)
+    data4, det4 = _collect("r4.jsonl")
+    assert det4 == [("issue", 4)]
     assert data4["explorations"][0]["summary"]["sections"]["achieved"] == "Updated ordering."
 
-    # Closing blocker #5 without bumping task #3 updatedAt refreshes blocked_by with 0 detail calls.
+    # Closing same-repo blocker #5 refreshes blocked_by with 0 detail calls; #2 and #6 stay open.
     it5 = next(i for i in issues if i["number"] == 5)
     it5["state"], it5["updatedAt"] = "CLOSED", "2026-12-10T12:00:00Z"
-    (fx / "issues.json").write_text(json.dumps(issues), encoding="utf-8")
-
-    data5, calls5 = _collect("r5.jsonl")
-    assert [c for c in calls5 if c["kind"] == "detail"] == []
-    assert next(t for t in data5["tasks"] if t["issue"] == 3)["blocked_by"] == []
+    _write_json(fx / "issues.json", issues)
+    data5, det5 = _collect("r5.jsonl")
+    assert det5 == [] and next(t for t in data5["tasks"] if t["issue"] == 3)["blocked_by"] == [2, 6]
 
 
 @pytest.mark.parametrize(
@@ -516,20 +532,18 @@ def test_cache_partial_invalidation_and_blocker_refresh(tmp_path: Path) -> None:
     [
         b"{not valid json",
         b"\xff\xfe\x00invalid-utf8",
-        _cache_bytes(schema="refinery.github_cache/999"),
-        _cache_bytes(repo="other/repo"),
+        b"[" * 5000 + b"]" * 5000,
+        _cache_bytes(schema="refinery.github_cache/999", issues=_poisoned_issue_3()),
+        _cache_bytes(project="other-proj", issues=_poisoned_issue_3()),
+        _cache_bytes(repo="other/repo", issues=_poisoned_issue_3()),
         _cache_bytes(issues={"2": "not-an-entry"}),
         _cache_bytes(
             issues={
                 "3": {
                     "updated_at": "2026-12-09T09:00:00+00:00",
-                    "fields": ["blockedBy", "comments", "number"],
-                    "data": {
-                        "number": 3,
-                        "blockedBy": {"nodes": []},
-                        "comments": [
-                            {"createdAt": "bad-ts", "body": "*Posted by an agent session.*"}
-                        ],
+                    "task": {
+                        "blocked_by": [],
+                        "stop_notes": [{"comment": 1, "created": "2026-99-99T00:00:00Z"}],
                     },
                 }
             }
@@ -559,10 +573,12 @@ def test_corrupt_cache_falls_back_and_heals(tmp_path: Path, corrupt_payload: byt
 def test_cache_since_preserves_older_entries_and_xdg_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Verify XDG_CACHE_HOME and ~/.cache fallback resolution.
+    # Verify absolute XDG_CACHE_HOME, relative XDG_CACHE_HOME ignored, and ~/.cache fallback.
     monkeypatch.delenv("REFINERY_CACHE_DIR", raising=False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
     assert default_cache_dir() == tmp_path / "xdg" / "tetrafoundry-refinery"
+    monkeypatch.setenv("XDG_CACHE_HOME", "relative/cache")
+    assert default_cache_dir() == Path.home() / ".cache" / "tetrafoundry-refinery"
     monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
     assert default_cache_dir() == Path.home() / ".cache" / "tetrafoundry-refinery"
 
@@ -590,6 +606,13 @@ def test_cache_since_preserves_older_entries_and_xdg_default(
     assert cache_file.is_file()
     assert sorted(p.relative_to(vault_copy) for p in vault_copy.rglob("*")) == before_vault
 
+    # Cache directory inside REFINERY_VAULT is refused with exit 2 and leaves the vault unchanged.
+    in_vault = _run_cli(
+        tmp_path, "--project", "example", vault=vault_copy, cache_dir=vault_copy / "cache"
+    )
+    assert in_vault.returncode == 2 and "refinery_vault" in in_vault.stderr.lower()
+    assert sorted(p.relative_to(vault_copy) for p in vault_copy.rglob("*")) == before_vault
+
     # --since run hits cache and does NOT evict unchanged older items (#2, PR #10).
     r2 = _run_xdg("s2.jsonl", "--since", "2026-12-09T00:00:00Z")
     assert r2.returncode == 0 and r2.stderr == "", r2.stderr
@@ -614,9 +637,9 @@ def test_cache_since_preserves_older_entries_and_xdg_default(
     )
     assert any(c["kind"] == "detail" for c in _read_calls(tmp_path / "s4.jsonl"))
 
-    # Unwritable cache path (file instead of directory) degrades cleanly without failing collect.
+    # Unwritable cache path warns on stderr while still printing valid records.
     not_a_dir = tmp_path / "not_a_dir"
     not_a_dir.write_text("file", encoding="utf-8")
     r5 = _run_cli(tmp_path, "--project", "example", cache_dir=not_a_dir)
-    assert r5.returncode == 0 and r5.stderr == "", r5.stderr
+    assert r5.returncode == 0 and "warning" in r5.stderr.lower() and "cache" in r5.stderr.lower()
     assert _strip_collected(json.loads(r5.stdout)) == _strip_collected(json.loads(r1.stdout))
