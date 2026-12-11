@@ -11,7 +11,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from refinery.collect import parse_review_comment
+from refinery.collect import (
+    _GH_LIST_LIMIT,
+    _merge_pr_reviews,
+    _parse_deviations,
+    parse_review_comment,
+)
 
 from tests._helpers import tf_refinery_bin
 
@@ -110,6 +115,9 @@ def test_parse_review_comment_formats_and_unparsed() -> None:
         [
             "## Review Round 1",
             "- **Reviewer model:** Claude Opus",
+            "- Reviewer model: Claude Opus",
+            "- Commit: 1234abc",
+            "Use `a | b` in shell.",
             "<!-- - `IGNORED` | blocking | a.py:1 | comment | confirmed -->",
             "```markdown",
             "- `FENCED` | blocking | a.py:1 | inside fence | confirmed",
@@ -135,6 +143,47 @@ def test_parse_review_comment_formats_and_unparsed() -> None:
         {"id": "F3", "severity": "note", "status": "withdrawn"},
     ]
     assert unparsed == 5
+
+
+def test_merge_reviews_unheaded_updates_and_deviations_parsing() -> None:
+    reviews, unparsed = _merge_pr_reviews(
+        [
+            {
+                "submittedAt": "2026-12-10T01:00:00Z",
+                "body": "**Review round 1**\n- `F1` | blocking | a.py:1 | Bug | confirmed",
+            },
+            {
+                "submittedAt": "2026-12-10T01:10:00Z",
+                "body": "## Status update\n- `F1` | blocking | a.py:1 | Fixed | fixed in `abc`",
+            },
+            {
+                "submittedAt": "2026-12-10T01:15:00Z",
+                "body": "Round 2 looks fine to me.\n- nit: rename foo",
+            },
+            {
+                "submittedAt": "2026-12-10T01:20:00Z",
+                "body": "## Task review — round 2\n- `BAD` | critical | a.py:2 | x | confirmed",
+            },
+            {
+                "submittedAt": "2026-12-10T01:25:00Z",
+                "body": "Unheaded bad finding:\n`BAD2` | critical | confirmed",
+            },
+        ]
+    )
+    assert reviews == [
+        {"round": 1, "findings": [{"id": "F1", "severity": "blocking", "status": "fixed"}]},
+        {"round": 2, "findings": []},
+    ]
+    assert unparsed == 2
+
+    pr_body = (
+        "## Deviations from the plan\n\n"
+        "Approved by the maintainer in session:\n\n"
+        "- Kept as one PR.\n\n"
+        "| What | Why |\n| --- | --- |\n| Extra row | Needed |\n"
+        "## What was achieved\nDone.\n"
+    )
+    assert _parse_deviations(pr_body) == ["Kept as one PR.", "| Extra row | Needed |"]
 
 
 def test_collect_github_since_preserves_milestone_counts(tmp_path: Path) -> None:
@@ -244,7 +293,6 @@ def test_collect_github_edge_cases(tmp_path: Path) -> None:
             {
                 "1": {"number": 1, "blockedBy": {"nodes": []}, "comments": []},
                 "2": {"number": 2, "blockedBy": {"nodes": []}, "comments": []},
-                "3": {"number": 3, "blockedBy": {"nodes": []}, "comments": []},
                 "4": {
                     "number": 4,
                     "blockedBy": {"nodes": []},
@@ -314,3 +362,14 @@ def test_collect_github_edge_cases(tmp_path: Path) -> None:
     assert t1["pr"] is None
     e3, e4 = data["explorations"]
     assert e3["summary"] is None and e4["summary"]["sections"]["achieved"] == "Done."
+
+    # Reaching --limit must fail rather than silently truncating milestone counts.
+    trunc = tmp_path / "trunc"
+    trunc.mkdir()
+    (trunc / "issues.json").write_text(
+        json.dumps([{"number": i, "title": f"I{i}"} for i in range(1, _GH_LIST_LIMIT + 1)]),
+        encoding="utf-8",
+    )
+    (trunc / "pulls.json").write_text("[]", encoding="utf-8")
+    hit_limit = _run_cli(tmp_path / "trunc_run", "--project", "example", fixtures=trunc)
+    assert hit_limit.returncode == 1 and "limit" in hit_limit.stderr.lower()

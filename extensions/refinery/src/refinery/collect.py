@@ -15,6 +15,7 @@ from refinery.registry import find_project
 from refinery.summary import AGENT_SESSION_FOOTER, parse_summary
 
 SCHEMA = "refinery.records/1"
+_GH_LIST_LIMIT = 1000
 
 _KIT_VERSION_RE = re.compile(
     r"<!--\s*tetrafoundry\s+kit\s+v(?P<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b[^>]*-->"
@@ -23,7 +24,12 @@ _MILESTONE_TITLE_RE = re.compile(r"^M(?P<num>\d+):\s*.+$")
 _TASK_TITLE_RE = re.compile(r"^(?P<id>M(?P<m>\d+)\.T(?P<t>\d+)):")
 _ADR_TITLE_RE = re.compile(r"^(?P<adr>ADR-\d+)\b")
 _ROUND_HEADER_RE = re.compile(
-    r"^ {0,3}(?:#{1,6}[ \t]+)?(?:review[ \t]+)?round[ \t]+(?P<round>\d+)\b", re.IGNORECASE
+    r"^ {0,3}(?:"
+    r"#{1,6}[ \t]+.*\bround[ \t]+(?P<r1>\d+)\b"
+    r"|\*{2}[^*]*\bround[ \t]+(?P<r2>\d+)\b[^*]*\*{2}[ \t]*:?[ \t]*$"
+    r"|(?:review[ \t]+)?round[ \t]+(?P<r3>\d+)[ \t]*(?:[:\u2014\u2013-].*)?$"
+    r")",
+    re.IGNORECASE,
 )
 _DEVIATIONS_HEADING_RE = re.compile(
     r"^ {0,3}#{1,6}[ \t]+deviations(?:\s+from\s+(?:the\s+)?plan)?[ \t]*$", re.IGNORECASE
@@ -31,7 +37,14 @@ _DEVIATIONS_HEADING_RE = re.compile(
 _ATX_HEADING_RE = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+.*|[ \t]*)$")
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _LIST_PREFIX_RE = re.compile(r"^(?:[-*+]|\d+[.)])[ \t]+")
-_META_BULLET_RE = re.compile(r"^[-*+][ \t]+\*\*[^*]+\*\*:?")
+_META_BULLET_RE = re.compile(
+    r"^[-*+][ \t]+(?:"
+    r"\*\*[^*]+\*\*:?"
+    r"|(?:reviewer\s+model|reviewers|commit(?:\s+reviewed)?|fix\s+commit"
+    r"|base\s+branch|blocking\s+findings|full\s+diff[^:]*):[ \t]+"
+    r")",
+    re.IGNORECASE,
+)
 _TABLE_SEP_RE = re.compile(r"^\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$")
 _FINDING_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]*$")
 _STATUS_RE = re.compile(r"^(?P<status>confirmed|withdrawn|fixed)(?:$|[\s:(;.,-])")
@@ -111,19 +124,22 @@ def _strip_token(value: str) -> str:
     return text
 
 
-def parse_review_comment(body: str) -> tuple[list[dict[str, str]], int]:
-    """Parse structured review findings; returns ``(findings, unparsed_lines)``."""
+def _parse_review_lines(body: str) -> tuple[list[dict[str, str]], int, int]:
+    """Return ``(findings, unparsed_lines, unparsed_pipe_lines)``."""
     findings: list[dict[str, str]] = []
-    unparsed = 0
+    unparsed = unparsed_pipe = 0
     for raw_line in _iter_plain_lines(body):
         line = raw_line.strip()
         if not line or line == AGENT_SESSION_FOOTER or _ATX_HEADING_RE.match(raw_line):
             continue
         if _TABLE_SEP_RE.fullmatch(line):
             continue
+        is_bullet = _LIST_PREFIX_RE.match(line) is not None
         if "|" not in line:
-            if _LIST_PREFIX_RE.match(line) and not _META_BULLET_RE.match(line):
+            if is_bullet and not _META_BULLET_RE.match(line):
                 unparsed += 1
+            continue
+        if not is_bullet and not line.startswith("|") and line.count("|") < 2:
             continue
         cand = _LIST_PREFIX_RE.sub("", line, count=1).strip().removeprefix("|").removesuffix("|")
         parts = [p.strip() for p in cand.split("|")]
@@ -135,6 +151,7 @@ def parse_review_comment(body: str) -> tuple[list[dict[str, str]], int]:
             continue
         if len(parts) != 3 and len(parts) < 5:
             unparsed += 1
+            unparsed_pipe += 1
             continue
         fid = _strip_token(parts[0])
         sev = _strip_token(parts[1]).lower()
@@ -144,12 +161,19 @@ def parse_review_comment(body: str) -> tuple[list[dict[str, str]], int]:
             findings.append({"id": fid, "severity": sev, "status": sm.group("status")})
         else:
             unparsed += 1
+            unparsed_pipe += 1
+    return findings, unparsed, unparsed_pipe
+
+
+def parse_review_comment(body: str) -> tuple[list[dict[str, str]], int]:
+    """Parse structured review findings; returns ``(findings, unparsed_lines)``."""
+    findings, unparsed, _ = _parse_review_lines(body)
     return findings, unparsed
 
 
 def _parse_deviations(body: str) -> list[str]:
     in_section = False
-    items: list[str] = []
+    section_lines: list[str] = []
     for raw_line in _iter_plain_lines(body):
         stripped = raw_line.strip()
         if not in_section:
@@ -157,16 +181,40 @@ def _parse_deviations(body: str) -> list[str]:
             continue
         if _ATX_HEADING_RE.match(raw_line) or stripped == AGENT_SESSION_FOOTER:
             break
-        if not stripped:
+        section_lines.append(raw_line)
+
+    entries: list[tuple[bool, str]] = []
+    for idx, raw_line in enumerate(section_lines):
+        stripped = raw_line.strip()
+        if not stripped or _TABLE_SEP_RE.fullmatch(stripped):
+            continue
+        next_nonblank = next((s.strip() for s in section_lines[idx + 1 :] if s.strip()), "")
+        if _TABLE_SEP_RE.fullmatch(next_nonblank):
             continue
         bullet = _LIST_PREFIX_RE.match(stripped)
         if bullet is not None:
-            items.append(stripped[bullet.end() :].strip())
-        elif items and raw_line[:1] in {" ", "\t"}:
-            items[-1] = f"{items[-1]} {stripped}"
+            entries.append((True, stripped[bullet.end() :].strip()))
+        elif entries and entries[-1][0] and raw_line[:1] in {" ", "\t"}:
+            entries[-1] = (True, f"{entries[-1][1]} {stripped}")
         else:
-            items.append(stripped)
-    return [i for i in items if i and not re.fullmatch(r"none\.?", i, re.IGNORECASE)]
+            entries.append((False, stripped))
+
+    has_bullets = any(is_b for is_b, _ in entries)
+    return [
+        text
+        for is_b, text in entries
+        if text
+        and not re.fullmatch(r"none\.?", text, re.IGNORECASE)
+        and not (has_bullets and not is_b and text.endswith(":"))
+    ]
+
+
+def _extract_round(body: str) -> int | None:
+    for line in _iter_plain_lines(body):
+        m = _ROUND_HEADER_RE.match(line)
+        if m is not None:
+            return int(m.group("r1") or m.group("r2") or m.group("r3"))
+    return None
 
 
 def _merge_pr_reviews(raw_reviews: Any) -> tuple[list[dict[str, Any]], int]:
@@ -178,32 +226,45 @@ def _merge_pr_reviews(raw_reviews: Any) -> tuple[list[dict[str, Any]], int]:
     )
     rounds: dict[int, list[dict[str, str]]] = {}
     round_pos: dict[int, dict[str, int]] = {}
+    latest_round_by_id: dict[str, int] = {}
     unparsed_total = 0
+
+    def _upsert(rnum: int, item: dict[str, str]) -> None:
+        bucket = rounds.setdefault(rnum, [])
+        pos_map = round_pos.setdefault(rnum, {})
+        fid = item["id"]
+        if fid in pos_map:
+            bucket[pos_map[fid]] = item
+        else:
+            pos_map[fid] = len(bucket)
+            bucket.append(item)
+        latest_round_by_id[fid] = rnum
+
     for _, review in ordered:
         body = review.get("body") if isinstance(review, dict) else None
         if not isinstance(body, str) or not body.strip():
             continue
-        round_num = next(
-            (
-                int(m.group("round"))
-                for ln in _iter_plain_lines(body)
-                if (m := _ROUND_HEADER_RE.match(ln))
-            ),
-            None,
-        )
-        findings, unparsed = parse_review_comment(body)
-        if round_num is None and not findings:
+        round_num = _extract_round(body)
+        findings, unparsed, unparsed_pipe = _parse_review_lines(body)
+        if round_num is not None:
+            unparsed_total += unparsed
+            rounds.setdefault(round_num, [])
+            round_pos.setdefault(round_num, {})
+            for item in findings:
+                _upsert(round_num, item)
             continue
-        round_num = ((max(rounds) + 1) if rounds else 1) if round_num is None else round_num
+        if not findings:
+            unparsed_total += unparsed_pipe
+            continue
         unparsed_total += unparsed
-        bucket = rounds.setdefault(round_num, [])
-        pos_map = round_pos.setdefault(round_num, {})
+        new_round: int | None = None
         for item in findings:
-            if item["id"] in pos_map:
-                bucket[pos_map[item["id"]]] = item
-            else:
-                pos_map[item["id"]] = len(bucket)
-                bucket.append(item)
+            target = latest_round_by_id.get(item["id"])
+            if target is None:
+                if new_round is None:
+                    new_round = (max(rounds) + 1) if rounds else 1
+                target = new_round
+            _upsert(target, item)
     return [{"round": r, "findings": rounds[r]} for r in sorted(rounds)], unparsed_total
 
 
@@ -253,12 +314,18 @@ def _extract_blocked_by(raw_blocked: Any) -> list[int]:
     return sorted(out)
 
 
+def _has_agent_footer(body: Any) -> bool:
+    if not isinstance(body, str):
+        return False
+    return any(line.strip() == AGENT_SESSION_FOOTER for line in _iter_plain_lines(body))
+
+
 def _extract_stop_notes(raw_comments: Any) -> list[dict[str, Any]]:
     if not isinstance(raw_comments, list):
         return []
     notes: list[dict[str, Any]] = []
     for c in raw_comments:
-        if not isinstance(c, dict):
+        if not isinstance(c, dict) or not _has_agent_footer(c.get("body")):
             continue
         cid = next((c[k] for k in ("databaseId", "id") if _is_int(c.get(k))), None)
         if (
@@ -351,10 +418,26 @@ def _run_gh(args: list[str], *, allow_not_found: bool = False) -> Any:
 
 
 def _gh_list(kind: str, repo: str, fields: str) -> list[Any]:
-    cmd = [kind, "list", "--repo", repo, "--state", "all", "--limit", "1000", "--json", fields]
+    cmd = [
+        kind,
+        "list",
+        "--repo",
+        repo,
+        "--state",
+        "all",
+        "--limit",
+        str(_GH_LIST_LIMIT),
+        "--json",
+        fields,
+    ]
     res = _run_gh(cmd)
     if not isinstance(res, list):
         raise CollectorError(f"gh {kind} list must return a JSON array")
+    if len(res) >= _GH_LIST_LIMIT:
+        raise CollectorError(
+            f"gh {kind} list returned {len(res)} items (reached --limit {_GH_LIST_LIMIT}); "
+            "results may be truncated"
+        )
     return res
 
 
@@ -485,7 +568,7 @@ def collect_github(
         reviews: list[dict[str, Any]] = []
         deviations: list[str] = []
         if best_pr is not None:
-            pr_view_fields = "number,body,statusCheckRollup,reviews,comments"
+            pr_view_fields = "number,body,statusCheckRollup,reviews"
             pr_detail = _gh_view("pr", best_pr["number"], repo, pr_view_fields)
             pstate = _pr_state(best_pr)
             merged_raw = best_pr.get("mergedAt")
@@ -527,13 +610,16 @@ def collect_github(
     for issue in sorted(exploration_issues, key=lambda i: i["number"]):
         if since_dt is not None and issue["updated_dt"] < since_dt:
             continue
-        detail = _gh_view("issue", issue["number"], repo, "number,blockedBy,comments")
+        summary: dict[str, Any] | None = None
+        if issue["state"] == "closed":
+            detail = _gh_view("issue", issue["number"], repo, "number,comments")
+            summary = _extract_exploration_summary(issue["state"], detail.get("comments"))
         explorations.append(
             {
                 "issue": issue["number"],
                 "title": issue["title"],
                 "state": issue["state"],
-                "summary": _extract_exploration_summary(issue["state"], detail.get("comments")),
+                "summary": summary,
                 "updated": _fmt_utc(issue["updated_dt"]),
             }
         )

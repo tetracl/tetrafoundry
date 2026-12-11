@@ -1,13 +1,16 @@
 {
-  "2": {"number": 2, "blockedBy": {"nodes": []}, "comments": []},
+  "2": {"number": 2, "blockedBy": {"nodes": [], "totalCount": 0}, "comments": []},
   "3": {
     "number": 3,
-    "blockedBy": {"nodes": [{"number": 2, "state": "CLOSED"}, {"number": 5, "state": "OPEN"}]},
-    "comments": [{"url": "https://github.com/owner/example/issues/3#issuecomment-9001", "createdAt": "2026-12-09T08:30:00Z", "body": "Stopped awaiting pivot decision.\n\n*Posted by an agent session.*"}]
+    "blockedBy": {"nodes": [{"id": "I_2", "number": 2, "state": "CLOSED", "title": "M1.T0: baseline solver"}, {"id": "I_5", "number": 5, "state": "OPEN", "title": "Decision: pivot tolerance default"}], "totalCount": 2},
+    "comments": [
+      {"id": "IC_9001", "author": {"login": "example-user"}, "url": "https://github.com/owner/example/issues/3#issuecomment-9001", "createdAt": "2026-12-09T08:30:00Z", "body": "Stopped awaiting pivot decision.\n\n*Posted by an agent session.*"},
+      {"id": "IC_9003", "author": {"login": "example-user"}, "url": "https://github.com/owner/example/issues/3#issuecomment-9003", "createdAt": "2026-12-09T08:45:00Z", "body": "Maintainer note: will review ADR-0001 today."}
+    ]
   },
   "4": {
     "number": 4,
-    "blockedBy": {"nodes": []},
-    "comments": [{"url": "https://github.com/owner/example/issues/4#issuecomment-9002", "createdAt": "2026-12-09T10:55:00Z", "body": "## What was achieved\nBenchmarked AMD and RCM orderings.\n## Approach and why\nUsed sparse test matrices.\n## Tried and dropped\nNested dissection.\n## Known issues and risks\nNone.\n\n*Posted by an agent session.*"}]
+    "blockedBy": {"nodes": [], "totalCount": 0},
+    "comments": [{"id": "IC_9002", "author": {"login": "example-user"}, "url": "https://github.com/owner/example/issues/4#issuecomment-9002", "createdAt": "2026-12-09T10:55:00Z", "body": "## What was achieved\nBenchmarked AMD and RCM orderings.\n## Approach and why\nUsed sparse test matrices.\n## Tried and dropped\nNested dissection.\n## Known issues and risks\nNone.\n\n*Posted by an agent session.*"}]
   }
 }
