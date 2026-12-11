@@ -1,0 +1,8 @@
+[
+  {"number": 1, "title": "M1: Core solver", "state": "OPEN", "labels": [{"name": "milestone"}], "updatedAt": "2026-12-08T09:00:00Z"},
+  {"number": 2, "title": "M1.T0: baseline solver", "state": "CLOSED", "labels": [{"name": "task"}], "updatedAt": "2026-12-08T12:00:00Z"},
+  {"number": 3, "title": "M1.T1: preconditioner", "state": "OPEN", "labels": [{"name": "in-progress"}, {"name": "task"}], "updatedAt": "2026-12-09T09:00:00Z"},
+  {"number": 4, "title": "Explore: sparse matrix ordering", "state": "CLOSED", "labels": [{"name": "exploration"}], "updatedAt": "2026-12-09T11:00:00Z"},
+  {"number": 5, "title": "Decision: pivot tolerance default", "state": "OPEN", "labels": [{"name": "decision"}], "updatedAt": "2026-12-09T08:00:00Z"},
+  {"number": 6, "title": "Decision: fixture naming", "state": "CLOSED", "labels": [{"name": "decision"}], "updatedAt": "2026-12-08T08:00:00Z"}
+]

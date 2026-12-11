@@ -1,0 +1,29 @@
+{
+  "10": {
+    "number": 10,
+    "body": "Closes #2\n\n## Deviations from the plan\n- Used iterative refinement fallback.\n\n## What was achieved\nImplemented baseline solver.\n## Approach and why\nDirect LU factorisation.\n## Tried and dropped\nNone.\n## Known issues and risks\nNone.\n\n*Posted by an agent session.*",
+    "statusCheckRollup": [{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+    "reviews": [
+      {
+        "submittedAt": "2026-12-08T10:00:00Z",
+        "body": "## Review Round 1\n\n- **Reviewer model:** Claude Opus\n- **Commit:** `1111111`\n\n### Findings\n- `A-F1` | blocking | `src/solver.py:12` | Zero pivot unchecked | confirmed\n- `A-F2` | should-fix | `src/solver.py:45` | Missing docstring | confirmed\n- `F-F1` | note | `tests/test_solver.py:8` | Extra check | withdrawn: already covered\n- `A-F3` | critical | `src/solver.py:50` | Invalid severity | confirmed\n- malformed finding without pipes\n\n*Posted by an agent session.*"
+      },
+      {
+        "submittedAt": "2026-12-08T10:30:00Z",
+        "body": "## Review Round 1 — Status Update\n\n- `A-F1` | blocking | `src/solver.py:12` | Guarded zero pivot | fixed in `2222222`\n- `A-F2` | should-fix | `src/solver.py:45` | Added docstring | fixed in `2222222`\n\n*Posted by an agent session.*"
+      },
+      {
+        "submittedAt": "2026-12-08T11:00:00Z",
+        "body": "## Review Round 2\n\n- `A2-F1` | note | `src/solver.py:18` | Minor style | confirmed\n- `A2-F2` | should-fix | `src/solver.py:22` | Missing status column\n\n*Posted by an agent session.*"
+      }
+    ],
+    "comments": []
+  },
+  "11": {
+    "number": 11,
+    "body": "Closes #3\n\n## Deviations from the plan\nNone.\n\n## What was achieved\nDrafted Jacobi preconditioner.\n## Approach and why\nDiagonal scaling.\n## Tried and dropped\nNone.\n## Known issues and risks\nBlocked on pivot tolerance.\n\n*Posted by an agent session.*",
+    "statusCheckRollup": [{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"}, {"__typename": "CheckRun", "status": "IN_PROGRESS", "conclusion": ""}],
+    "reviews": [],
+    "comments": []
+  }
+}
