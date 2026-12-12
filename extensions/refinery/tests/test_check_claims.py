@@ -182,7 +182,9 @@ def test_unknown_units_and_emphasis_no_backtracking() -> None:
         ("handle", "pr:999", False),
     ]
 
-    units = "Inputs: 2.5h, 1.5k, 2.5M, 3.2GFLOP/s, 0.5mm, 42min, 300K, 2048x2048, x2.1, var_2.\n"
+    units = (
+        "Inputs: 2.5h, 1.5k, 2.5M, 3.2GFLOP/s, 0.5mm, 42min, 300K, 2048x2048, x2.1, x2.3, var_2.\n"
+    )
     unit_claims = check_claims(units, facts, records)["claims"]
     assert [(c["text"], c["resolved"]) for c in unit_claims] == [
         ("2.5h", False),
@@ -193,6 +195,8 @@ def test_unknown_units_and_emphasis_no_backtracking() -> None:
         ("42min", False),
         ("300K", False),
         ("2048x2048", False),
+        ("x2.1", True),
+        ("x2.3", False),
     ]
 
 
@@ -201,10 +205,17 @@ def test_exclusions_and_records_id_isolation() -> None:
     draft = (
         "<!-- refinery:begin digest v1 sha=0123456789ab -->\n"
         "Date 2026-12-10, 2026-12-10T07:00:00Z, 12/10/2026, 10 December 2026, Dec 10, 2026.\n"
-        "Versions v0.2.0, 1.2.3-rc.1, version 2.1, refinery.facts/1.\n"
+        "Ran on Dec 10 at 07:00 UTC, in 2026.\n"
+        "Versions v0.2.0, 1.2.3-rc.1, version 2.1, Python 3.11, CUDA 12.2, refinery.facts/1.\n"
         "Tokens M2.T4, ELI5, https://example.com:8080/v2/3.5, fig:.\n"
-        "1. First item with `42.5x faster pr:999` and ``88.8 slower``.\n"
-        "  2) Nested item.\n"
+        "1. First item wraps\n"
+        "   onto a second line with `42.5x faster pr:999` and ``88.8 slower``.\n"
+        "2. Second item after wrap.\n\n"
+        "   Indented continuation paragraph.\n\n"
+        "3. Third item in loose list.\n"
+        "  4) Nested item.\n\n"
+        "After the list.\n\n"
+        "    indented_code = 999.9  # faster pr:888\n\n"
         "~~~text\n"
         "77.7 faster issue:888\n"
         "~~~\n"
@@ -248,6 +259,8 @@ def test_comparison_words_and_sentence_boundaries() -> None:
         "Accuracy regresses with fact:missing and 2.3x.\n"
         "Grid is larger (fact:speedup.n2048).\n"
         "**The solver is faster.** Memory was 15% lower.\n"
+        "Runs are slower on GPUs, CPUs, etc. The speedup is 2.1x.\n"
+        "Throughput improves\n<!-- refinery:end x -->\nSpeedup is 2.1x.\n"
     )
     comps = [c for c in check_claims(draft, facts, records)["claims"] if c["kind"] == "comparison"]
     assert [(c["text"], c["resolved"]) for c in comps] == [
@@ -258,6 +271,8 @@ def test_comparison_words_and_sentence_boundaries() -> None:
         ("regresses", False),
         ("larger", True),
         ("faster", False),
+        ("slower", False),
+        ("improves", False),
     ]
 
 
@@ -268,7 +283,7 @@ def test_handle_resolution_and_path_containment(tmp_path: Path) -> None:
     work = tmp_path / "work"
     (work / "figs").mkdir(parents=True)
     (work / "figs" / "ok.svg").write_text("<svg/>", encoding="utf-8")
-    (work / "a.py").write_text("line1\nline2\n", encoding="utf-8")
+    (work / "a.py").write_text("line1\x0cstill1\nline2\n", encoding="utf-8")
 
     facts = [_sample_facts()]
     records = _sample_records()
@@ -287,6 +302,13 @@ def test_handle_resolution_and_path_containment(tmp_path: Path) -> None:
     assert resolve_handle("run:exp-1", facts, records, base_dir=work) is None
     assert resolve_handle("run:exp-1", facts, records, base_dir=work, runs={"exp-1"}) == "run:exp-1"
     assert resolve_handle("commit:deadbeef", facts, records, base_dir=work) is None
+
+    # Extreme digit strings and exponents must stay unresolved rather than raising.
+    huge_draft = f"See file:a.py:{'9' * 5000}, pr:{'9' * 5000}, pr:10abc, and 1e999999999%."
+    huge_claims = check_claims(huge_draft, facts, records, base_dir=work)["claims"]
+    assert all(c["resolved"] is False for c in huge_claims)
+    assert any(c["text"] == "1e999999999%" for c in huge_claims)
+    assert not any(c["text"] == "pr:10" for c in huge_claims)
 
     # fig: fallback via fact_dirs resolves listed figures in fact_dir and rejects traversal.
     fdir = tmp_path / "facts_dir"
@@ -325,17 +347,21 @@ def test_commit_and_file_at_cited_commit(tmp_path: Path) -> None:
     _git("init")
     _git("config", "user.email", "test@example.com")
     _git("config", "user.name", "Test")
+    _git("config", "commit.gpgsign", "false")
+    _git("config", "core.hooksPath", "/dev/null")
     (repo / "old.py").write_text("a = 1\nb = 2\n", encoding="utf-8")
     (repo / "sub" / "bin.dat").write_bytes(b"\x89PNG\r\n\x1a\n\xff\xfe")
     _git("add", "old.py", "sub/bin.dat")
     _git("commit", "-m", "initial")
     sha = _git("rev-parse", "--short", "HEAD").stdout.strip()
+    _git("tag", "cafe")
     (repo / "old.py").unlink()
     (repo / "untracked.py").write_text("x = 1\n", encoding="utf-8")
 
     draft = (
         f"Present at commit:{sha}: file:old.py:2 and file:sub/bin.dat.\n"
         f"Missing at commit:{sha}: file:untracked.py, file:old.py:9, and file:sub.\n"
+        "Tag name commit:cafe must not resolve as a commit hash.\n"
     )
     claims = {(c["text"], c["resolved"]) for c in check_claims(draft, [], base_dir=repo)["claims"]}
     assert (f"commit:{sha}", True) in claims
@@ -344,9 +370,14 @@ def test_commit_and_file_at_cited_commit(tmp_path: Path) -> None:
     assert ("file:untracked.py", False) in claims
     assert ("file:old.py:9", False) in claims
     assert ("file:sub", False) in claims
+    assert ("commit:cafe", False) in claims
+    assert resolve_handle("file:old.py:2", [], base_dir=repo, cited_commit=sha) == "file:old.py:2"
+    assert resolve_handle("file:untracked.py", [], base_dir=repo, cited_commit=sha) is None
 
 
-def test_cli_exit_codes_and_multiple_fact_sheets(tmp_path: Path) -> None:
+def test_cli_exit_codes_and_multiple_fact_sheets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """CLI exits 0 when all claims resolve, 1 when unresolved, and 2 on invalid inputs."""
     f2 = tmp_path / "extra_facts.json"
     f2.write_text(
@@ -440,11 +471,6 @@ def test_cli_exit_codes_and_multiple_fact_sheets(tmp_path: Path) -> None:
         check=False,
     )
     assert missing_git.returncode == 1 and "git" in missing_git.stderr
+    monkeypatch.setenv("PATH", "")
     with pytest.raises(ClaimsToolError, match="git"):
-        env_old = os.environ.get("PATH")
-        os.environ["PATH"] = ""
-        try:
-            check_claims("See commit:deadbeef.", [])
-        finally:
-            if env_old is not None:
-                os.environ["PATH"] = env_old
+        check_claims("See commit:deadbeef.", [])

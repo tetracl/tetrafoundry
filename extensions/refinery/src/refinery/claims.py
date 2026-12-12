@@ -32,10 +32,10 @@ _URL_RE = re.compile(r"https?://[^\s<>()\[\]{}\"']+")
 _HANDLE_RE = re.compile(
     r"(?<![A-Za-z0-9:/.-])(?<![A-Za-z0-9]_)"
     r"(?P<handle>"
-    r"pr:\d+"
-    r"|issue:\d+"
-    r"|adr:\d+"
-    r"|commit:[0-9a-fA-F]{4,40}"
+    r"pr:\d{1,9}(?![A-Za-z0-9])"
+    r"|issue:\d{1,9}(?![A-Za-z0-9])"
+    r"|adr:\d{1,9}(?![A-Za-z0-9])"
+    r"|commit:[0-9a-fA-F]{4,40}(?![A-Za-z0-9])"
     r"|fact:[A-Za-z0-9._/-]+"
     r"|fig:[^\s()\[\]{}<>\"'`*]+"
     r"|file:[^\s()\[\]{}<>\"'`*]+"
@@ -54,17 +54,31 @@ _MONTH = (
     r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
     r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
 )
+_MONTH_CAP = (
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+)
 _DATE_RES = (
     re.compile(r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?\b"),
     re.compile(r"\b(?:\d{4}/\d{1,2}/\d{1,2}|\d{1,2}/\d{1,2}/\d{2,4})\b"),
     re.compile(rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH}\s+\d{{4}}\b", re.IGNORECASE),
     re.compile(rf"\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,\s*|\s+)\d{{4}}\b", re.IGNORECASE),
     re.compile(rf"\b{_MONTH}\s+\d{{4}}\b", re.IGNORECASE),
+    re.compile(rf"\b{_MONTH_CAP}\s+(?:[12]\d|3[01]|0?[1-9])(?:st|nd|rd|th)?\b"),
+    re.compile(rf"\b(?:[12]\d|3[01]|0?[1-9])(?:st|nd|rd|th)?\s+{_MONTH_CAP}\b"),
+    re.compile(r"\b(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*(?:UTC|GMT|Z))?\b"),
+    re.compile(r"\b(?:in|since|from|until|by)\s+(?:19|20)\d{2}\b", re.IGNORECASE),
+)
+_TOOL_NAMES = (
+    r"python|rust|rustc|cargo|julia|fortran|gcc|clang|llvm|cuda|rocm|openmp|mpi|"
+    r"cmake|macos|linux|ubuntu|debian|d2|gitleaks|pytest|ruff|numpy|scipy|"
+    r"pytorch|torch|jax|git|gh|node|go|kit|release"
 )
 _VERSION_RES = (
     re.compile(r"\bv\d+(?:\.\d+)*(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\b"),
     re.compile(r"\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\b"),
     re.compile(r"\b(?:version|ver\.?)\s+\d+(?:\.\d+)+(?:-[0-9A-Za-z.-]+)?\b", re.IGNORECASE),
+    re.compile(rf"\b(?:{_TOOL_NAMES})\s+\d+\.\d+(?:\.\d+)*(?:-[0-9A-Za-z.-]+)?\b", re.IGNORECASE),
     re.compile(r"\brefinery\.[a-z][a-z0-9_.-]*/\d+\b"),
 )
 _KNOWN_UNIT_SUFFIXES = frozenset(
@@ -96,6 +110,7 @@ _KNOWN_UNIT_SUFFIXES = frozenset(
 )
 _NUMBER_RE = re.compile(
     r"(?<![A-Za-z0-9.])(?<![A-Za-z0-9]_)"
+    r"(?:(?P<mult>[xX×])(?=\d|\.\d))?"
     r"(?P<sign>[+\-\u2212])?"
     r"(?P<core>(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)"
     r"(?P<suffix>(?:[x×]\d+(?:[x×]\d+)*|%|×|[A-Za-zµ]+(?:/[A-Za-zµ]+)*))?"
@@ -104,7 +119,8 @@ _NUMBER_RE = re.compile(
 _SIGN_PRECEDERS = frozenset(" \t\n([{:;,=~≈<>*_")
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{4,40}$")
 _FILE_LINE_RE = re.compile(r"^(?P<path>.+):(?P<line>\d+)$")
-_ABBREV_RE = re.compile(r"(?:^|\s)(?:e\.g|i\.e|vs|etc|fig|eq|no|dr|cf|al|ver)$", re.IGNORECASE)
+_ALWAYS_ABBREV_RE = re.compile(r"(?:^|\s)(?:e\.g|i\.e|vs|fig|eq|no|dr|cf|ver)$", re.IGNORECASE)
+_ENDABLE_ABBREV_RE = re.compile(r"(?:^|\s)(?:etc|al)$", re.IGNORECASE)
 _HEADING_RE = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
 _LIST_ITEM_RE = re.compile(r"^[ \t]*(?:>[ \t]*)*(?:[-*+]|\d{1,9}[.)])[ \t]+")
 _HR_RE = re.compile(r"^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")
@@ -116,7 +132,7 @@ class ClaimsInputError(ValueError):
 
 
 class ClaimsToolError(RuntimeError):
-    """Raised when a required external tool (such as ``git``) is missing."""
+    """Raised when a required external tool (such as ``git``) is missing or fails."""
 
 
 @dataclass(frozen=True)
@@ -303,23 +319,38 @@ def _blank_span(buf: list[str], start: int, end: int) -> None:
             buf[idx] = " "
 
 
+def _leading_indent(line: str) -> int:
+    width = 0
+    for ch in line:
+        if ch == " ":
+            width += 1
+        elif ch == "\t":
+            width += 4 - (width % 4)
+        else:
+            break
+    return width
+
+
 def _strip_containers(line: str) -> str:
     while (m := _CONTAINER_PREFIX_RE.match(line)) is not None:
         line = line[m.end() :]
     return line
 
 
-def _mask_fenced_blocks(text: str) -> tuple[str, set[int]]:
-    """Mask fenced code blocks with spaces (preserving newlines) and return fenced 1-based lines."""
+def _mask_code_blocks(text: str) -> tuple[str, set[int]]:
+    """Mask fenced and 4-space indented code blocks (outside lists), preserving newlines."""
     out_lines: list[str] = []
-    fenced_lines: set[int] = set()
+    code_lines: set[int] = set()
     fence_char: str | None = None
     fence_len = 0
+    in_indented = False
+    in_list = False
+    after_blank = True
 
     for lineno, line in enumerate(text.split("\n"), start=1):
         rest = _strip_containers(line)
         if fence_char is not None:
-            fenced_lines.add(lineno)
+            code_lines.add(lineno)
             out_lines.append(" " * len(line))
             stripped = rest.lstrip(" \t")
             trimmed = stripped.rstrip(" \t")
@@ -329,23 +360,54 @@ def _mask_fenced_blocks(text: str) -> tuple[str, set[int]]:
                 and set(trimmed) == {fence_char}
             ):
                 fence_char = None
+                after_blank = True
             continue
+
+        stripped = line.strip()
+        if not stripped:
+            out_lines.append(line)
+            after_blank = True
+            continue
+
+        if in_indented:
+            if _leading_indent(line) >= 4:
+                code_lines.add(lineno)
+                out_lines.append(" " * len(line))
+                after_blank = False
+                continue
+            in_indented = False
+
+        if not in_list and after_blank and _leading_indent(line) >= 4:
+            in_indented = True
+            code_lines.add(lineno)
+            out_lines.append(" " * len(line))
+            after_blank = False
+            continue
+
         opened = _FENCE_OPEN_RE.match(rest)
         if opened is not None and not (opened.group(1)[0] == "`" and "`" in opened.group(2)):
             fence_char, fence_len = opened.group(1)[0], len(opened.group(1))
-            fenced_lines.add(lineno)
+            code_lines.add(lineno)
             out_lines.append(" " * len(line))
+            after_blank = False
             continue
+
+        if _LIST_ITEM_RE.match(line) is not None:
+            in_list = True
+        elif after_blank and _leading_indent(line) < 2:
+            in_list = False
+        after_blank = False
         out_lines.append(line)
 
-    return "\n".join(out_lines), fenced_lines
+    return "\n".join(out_lines), code_lines
 
 
-def _mask_comments_and_inline_code(text: str, starts: list[int], fenced_lines: set[int]) -> str:
+def _mask_comments_and_inline_code(text: str, starts: list[int], code_lines: set[int]) -> str:
     """Mask HTML comments and CommonMark inline code spans left-to-right, preserving newlines."""
     buf = list(text)
     i = 0
     n = len(text)
+    failed_tick_limit: dict[int, int] = {}
     while i < n:
         if text[i] == "\\" and i + 1 < n and text[i + 1] == "`":
             i += 2
@@ -361,12 +423,15 @@ def _mask_comments_and_inline_code(text: str, starts: list[int], fenced_lines: s
             while run_end < n and text[run_end] == "`":
                 run_end += 1
             tick_len = run_end - i
+            if failed_tick_limit.get(tick_len, -1) >= run_end:
+                i = run_end
+                continue
             j = run_end
             closed = False
             while j < n:
                 if text[j] == "\n":
                     next_line = _offset_to_line(j + 1, starts)
-                    if next_line in fenced_lines:
+                    if next_line in code_lines:
                         break
                     k = j + 1
                     while k < n and text[k] in " \t":
@@ -386,34 +451,62 @@ def _mask_comments_and_inline_code(text: str, starts: list[int], fenced_lines: s
                 else:
                     j += 1
             if not closed:
+                failed_tick_limit[tick_len] = j
                 i = run_end
             continue
         i += 1
     return "".join(buf)
 
 
-def _mask_list_ordinals(original_lines: list[str], text: str, fenced_lines: set[int]) -> str:
-    """Mask ordered list markers only at block starts (or ``1.`` per CommonMark)."""
+def _mask_list_ordinals(original_lines: list[str], text: str, code_lines: set[int]) -> str:
+    """Mask ordered list markers at block starts and across wrapped/loose list items."""
     lines = text.split("\n")
     out: list[str] = []
     can_start_list = True
+    in_list = False
+    after_blank = False
+
     for idx, (orig, masked) in enumerate(zip(original_lines, lines, strict=True)):
         lineno = idx + 1
         stripped = orig.strip()
-        is_blank = not stripped or lineno in fenced_lines or _HR_RE.match(orig) is not None
+        is_blank = not stripped or lineno in code_lines or _HR_RE.match(orig) is not None
         is_heading = _HEADING_RE.match(orig) is not None
-        m = _LIST_ORDINAL_LINE_RE.match(orig)
-        if m is not None and (can_start_list or m.group(2) == "1"):
-            out.append(" " * m.end() + masked[m.end() :])
-            can_start_list = True
-        else:
+
+        if is_blank:
             out.append(masked)
-            can_start_list = (
-                is_blank
-                or is_heading
-                or _LIST_ITEM_RE.match(orig) is not None
-                or orig.lstrip(" \t").startswith(">")
-            )
+            can_start_list = True
+            after_blank = True
+            if lineno in code_lines or _HR_RE.match(orig) is not None:
+                in_list = False
+            continue
+
+        m = _LIST_ORDINAL_LINE_RE.match(orig)
+        if m is not None and (in_list or can_start_list or m.group(2) == "1"):
+            out.append(" " * m.end() + masked[m.end() :])
+            in_list = True
+            can_start_list = True
+            after_blank = False
+            continue
+
+        out.append(masked)
+        if _LIST_ITEM_RE.match(orig) is not None:
+            in_list = True
+            can_start_list = True
+            after_blank = False
+        elif is_heading:
+            in_list = False
+            can_start_list = True
+            after_blank = False
+        elif orig.lstrip(" \t").startswith(">"):
+            can_start_list = True
+            after_blank = False
+        elif in_list and after_blank and _leading_indent(orig) < 2:
+            in_list = False
+            can_start_list = False
+            after_blank = False
+        else:
+            can_start_list = False
+            after_blank = False
     return "\n".join(out)
 
 
@@ -463,31 +556,32 @@ def _is_git_root(base_dir: Path | None) -> bool:
     return base_dir is not None and (base_dir / ".git").exists()
 
 
+def _run_git(git_bin: str, base_dir: Path, args: Sequence[str], *, text: bool = True) -> Any:
+    try:
+        return subprocess.run(
+            [git_bin, "-C", str(base_dir), *args],
+            capture_output=True,
+            text=text,
+            check=False,
+        )
+    except OSError as exc:
+        raise ClaimsToolError(f"failed to execute git: {exc}") from exc
+
+
 def _git_commit_exists(git_bin: str, base_dir: Path, sha: str) -> bool:
-    proc = subprocess.run(
-        [git_bin, "-C", str(base_dir), "cat-file", "-t", sha],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return proc.returncode == 0 and proc.stdout.strip() == "commit"
+    proc = _run_git(git_bin, base_dir, ["rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}"])
+    if proc.returncode != 0:
+        return False
+    full_sha = proc.stdout.strip().lower()
+    return len(full_sha) == 40 and full_sha.startswith(sha.lower())
 
 
 def _git_file_lines(git_bin: str, base_dir: Path, sha: str, rel_path: str) -> int | None:
     spec = f"{sha}:{rel_path}"
-    kind = subprocess.run(
-        [git_bin, "-C", str(base_dir), "cat-file", "-t", spec],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    kind = _run_git(git_bin, base_dir, ["cat-file", "-t", spec])
     if kind.returncode != 0 or kind.stdout.strip() != "blob":
         return None
-    proc = subprocess.run(
-        [git_bin, "-C", str(base_dir), "cat-file", "-p", spec],
-        capture_output=True,
-        check=False,
-    )
+    proc = _run_git(git_bin, base_dir, ["cat-file", "-p", spec], text=False)
     if proc.returncode != 0:
         return None
     return len(proc.stdout.splitlines())
@@ -516,7 +610,7 @@ def _resolve_handle_internal(
         return None
 
     if prefix == "pr":
-        if records is None or not value.isdigit():
+        if records is None or not value.isdigit() or len(value) > 9:
             return None
         pr_num = int(value)
         for task in records.get("tasks", []):
@@ -526,7 +620,7 @@ def _resolve_handle_internal(
         return None
 
     if prefix == "issue":
-        if records is None or not value.isdigit():
+        if records is None or not value.isdigit() or len(value) > 9:
             return None
         issue_num = int(value)
         for section in ("milestones", "tasks", "explorations", "decisions"):
@@ -536,7 +630,7 @@ def _resolve_handle_internal(
         return None
 
     if prefix == "adr":
-        if records is None or not value.isdigit():
+        if records is None or not value.isdigit() or len(value) > 9:
             return None
         expected_adr = f"ADR-{value}"
         for dec in records.get("decisions", []):
@@ -561,8 +655,11 @@ def _resolve_handle_internal(
         rel_str = value
         m = _FILE_LINE_RE.match(value)
         if m is not None:
+            raw_line = m.group("line")
+            if len(raw_line) > 9:
+                return None
             rel_str = m.group("path")
-            line_num = int(m.group("line"))
+            line_num = int(raw_line)
             if line_num < 1:
                 return None
         if cited_commit is not None:
@@ -584,7 +681,7 @@ def _resolve_handle_internal(
         target, norm_rel = resolved
         if line_num is not None:
             try:
-                total = len(target.read_text(encoding="utf-8", errors="replace").splitlines())
+                total = len(target.read_bytes().splitlines())
             except OSError:
                 return None
             if line_num > total:
@@ -615,16 +712,28 @@ def resolve_handle(
     base_dir: Path | None = None,
     runs: Collection[str] | None = None,
     fact_dirs: FactDirs = (),
+    cited_commit: str | None = None,
 ) -> str | None:
     """Resolve an evidence handle against loaded facts, task records, and referenced files."""
     validated_facts = [validate_fact_sheet(sheet) for sheet in facts]
     validated_records = validate_records(records) if records is not None else None
+    commit_ctx: tuple[str, bool] | None = None
+    if cited_commit is not None:
+        sha = cited_commit.removeprefix("commit:")
+        commit_ok = (
+            _resolve_handle_internal(
+                f"commit:{sha}", validated_facts, validated_records, base_dir=base_dir
+            )
+            is not None
+        )
+        commit_ctx = (sha, commit_ok)
     return _resolve_handle_internal(
         handle,
         validated_facts,
         validated_records,
         base_dir=base_dir,
         runs=runs,
+        cited_commit=commit_ctx,
         fact_dirs=fact_dirs,
     )
 
@@ -635,22 +744,25 @@ def _matches_decimal(
     zero_decimals: int | None,
     candidate: Decimal,
 ) -> bool:
-    if target == 0:
-        if zero_decimals is None:
-            return candidate == 0
-        quantum = Decimal(10) ** (-zero_decimals)
-        if abs(candidate) >= quantum:
+    try:
+        if target == 0:
+            if zero_decimals is None:
+                return candidate == 0
+            quantum = Decimal(10) ** (-zero_decimals)
+            if abs(candidate) >= quantum:
+                return False
+            return any(
+                candidate.quantize(quantum, rounding=mode) == 0
+                for mode in (ROUND_HALF_UP, ROUND_HALF_EVEN)
+            )
+        if candidate == 0:
             return False
         return any(
-            candidate.quantize(quantum, rounding=mode) == 0
+            Context(prec=sig_figs, rounding=mode).plus(candidate) == target
             for mode in (ROUND_HALF_UP, ROUND_HALF_EVEN)
         )
-    if candidate == 0:
+    except (ArithmeticError, ValueError):
         return False
-    return any(
-        Context(prec=sig_figs, rounding=mode).plus(candidate) == target
-        for mode in (ROUND_HALF_UP, ROUND_HALF_EVEN)
-    )
 
 
 def _parse_number_spec(core: str, sign: str) -> tuple[Decimal, int, int | None] | None:
@@ -658,7 +770,7 @@ def _parse_number_spec(core: str, sign: str) -> tuple[Decimal, int, int | None] 
     cleaned = f"{norm_sign}{core.replace(',', '')}"
     try:
         target = Decimal(cleaned)
-    except InvalidOperation:
+    except (InvalidOperation, ValueError):
         return None
     mantissa = re.split(r"[eE]", core.replace(",", ""), maxsplit=1)[0]
     if target == 0:
@@ -703,19 +815,38 @@ def _match_number(
         return None
     target, sig_figs, zero_decimals = spec
     is_percent = suffix == "%"
+    ratio_target: Decimal | None = None
+    ratio_zero_dec: int | None = None
+    if is_percent:
+        try:
+            ratio_target = target.scaleb(-2)
+            ratio_zero_dec = zero_decimals + 2 if zero_decimals is not None else None
+        except (ArithmeticError, ValueError):
+            ratio_target = None
     for cand, src in numeric_sources:
         if _matches_decimal(target, sig_figs, zero_decimals, cand):
             return src
-        if is_percent:
-            ratio_target = target / Decimal(100)
-            ratio_zero_dec = zero_decimals + 2 if zero_decimals is not None else None
-            if _matches_decimal(ratio_target, sig_figs, ratio_zero_dec, cand):
-                return src
+        if ratio_target is not None and _matches_decimal(
+            ratio_target, sig_figs, ratio_zero_dec, cand
+        ):
+            return src
+    return None
+
+
+def _next_nonspace_char(lines: list[str], line_idx: int, col: int) -> str | None:
+    for idx in range(line_idx, len(lines)):
+        line = lines[idx]
+        start = col if idx == line_idx else 0
+        for ch in line[start:]:
+            if ch not in " \t":
+                return ch
+        if idx > line_idx and not line.strip():
+            return None
     return None
 
 
 def _build_sentence_map(
-    original_lines: list[str], masked_for_sentences: str, fenced_lines: set[int]
+    original_lines: list[str], masked_for_sentences: str, code_lines: set[int]
 ) -> list[int]:
     """Assign an integer sentence ID to every character offset in the document."""
     n = len(masked_for_sentences)
@@ -728,8 +859,12 @@ def _build_sentence_map(
     for idx, (orig, masked) in enumerate(zip(original_lines, lines, strict=True)):
         lineno = idx + 1
         line_len = len(masked)
-        stripped = orig.strip()
-        is_blank = not stripped or lineno in fenced_lines or _HR_RE.match(orig) is not None
+        is_blank = (
+            not orig.strip()
+            or not masked.strip()
+            or lineno in code_lines
+            or _HR_RE.match(orig) is not None
+        )
         is_heading = _HEADING_RE.match(orig) is not None
         is_list = _LIST_ITEM_RE.match(orig) is not None
         is_table = _TABLE_ROW_RE.match(orig) is not None
@@ -758,8 +893,14 @@ def _build_sentence_map(
             next_ch = masked[k] if k < line_len else "\n"
             if next_ch not in (" ", "\t", "\n"):
                 continue
-            if ch == "." and _ABBREV_RE.search(masked[:j]):
-                continue
+            if ch == ".":
+                window = masked[max(0, j - 8) : j]
+                if _ALWAYS_ABBREV_RE.search(window):
+                    continue
+                if _ENDABLE_ABBREV_RE.search(window):
+                    nxt = _next_nonspace_char(lines, idx, k)
+                    if nxt is not None and (nxt.islower() or nxt.isdigit()):
+                        continue
             cur_id += 1
 
         if offset + line_len <= n:
@@ -787,8 +928,8 @@ def check_claims(
     starts = _line_starts(normalized)
     original_lines = normalized.split("\n")
 
-    no_fences, fenced_lines = _mask_fenced_blocks(normalized)
-    plain = _mask_comments_and_inline_code(no_fences, starts, fenced_lines)
+    no_code_blocks, code_lines = _mask_code_blocks(normalized)
+    plain = _mask_comments_and_inline_code(no_code_blocks, starts, code_lines)
     no_urls = _mask_regex(plain, (_URL_RE,))
 
     # Extract handles first and mask them before scanning numbers and comparison words.
@@ -807,14 +948,14 @@ def check_claims(
     after_handles = "".join(after_handles_buf)
 
     # Mask list-marker ordinals, dates, and versions before scanning numbers.
-    no_ordinals = _mask_list_ordinals(original_lines, after_handles, fenced_lines)
+    no_ordinals = _mask_list_ordinals(original_lines, after_handles, code_lines)
     for_numbers = _mask_regex(no_ordinals, (*_DATE_RES, *_VERSION_RES))
 
     # Build sentence map using text where handles, dates, versions, and numbers are masked.
     sent_mask_buf = list(for_numbers)
     for m in _NUMBER_RE.finditer(for_numbers):
         _blank_span(sent_mask_buf, m.start(), m.end())
-    sent_ids = _build_sentence_map(original_lines, "".join(sent_mask_buf), fenced_lines)
+    sent_ids = _build_sentence_map(original_lines, "".join(sent_mask_buf), code_lines)
 
     # Resolve commit handles first and record every cited commit (resolved or not) per sentence.
     cited_commits_by_sent: dict[int, tuple[str, bool]] = {}
@@ -854,7 +995,12 @@ def check_claims(
     for m in _NUMBER_RE.finditer(for_numbers):
         sign = m.group("sign") or ""
         start = m.start()
-        if sign and start > 0 and for_numbers[start - 1] not in _SIGN_PRECEDERS:
+        if (
+            not m.group("mult")
+            and sign
+            and start > 0
+            and for_numbers[start - 1] not in _SIGN_PRECEDERS
+        ):
             sign = ""
             start = m.start("core")
         core = m.group("core")
