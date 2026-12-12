@@ -20,16 +20,17 @@ RECORDS_SCHEMA = "refinery.records/1"
 CLAIMS_SCHEMA = "refinery.claims/1"
 Facts = Sequence[dict[str, Any]]
 Records = dict[str, Any] | None
+FactDirs = Sequence[tuple[dict[str, Any], Path]]
 
 _FACTS_KEYS = frozenset(
     {"schema", "id", "project", "created", "source", "facts", "noise", "figures"}
 )
-_ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
+_ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]00:00)$")
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _CONTAINER_PREFIX_RE = re.compile(r"^(?: {0,3}>[ \t]?| {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+)")
 _URL_RE = re.compile(r"https?://[^\s<>()\[\]{}\"']+")
 _HANDLE_RE = re.compile(
-    r"(?<![A-Za-z0-9_:/.-])"
+    r"(?<![A-Za-z0-9:/.-])(?<![A-Za-z0-9]_)"
     r"(?P<handle>"
     r"pr:\d+"
     r"|issue:\d+"
@@ -43,9 +44,12 @@ _HANDLE_RE = re.compile(
 )
 _HANDLE_TRAILING_PUNCT = ".,;:!?"
 _COMPARISON_RE = re.compile(
-    r"\b(?:faster|slower|larger|smaller|improves|regresses)\b", re.IGNORECASE
+    r"(?<![A-Za-z0-9])(?<![A-Za-z0-9]_)"
+    r"(?:faster|slower|larger|smaller|improves|regresses)"
+    r"(?![A-Za-z0-9])(?!_[A-Za-z0-9])",
+    re.IGNORECASE,
 )
-_LIST_ORDINAL_RE = re.compile(r"^[ \t]*(?:>[ \t]*)*\d{1,9}[.)][ \t]+", re.MULTILINE)
+_LIST_ORDINAL_LINE_RE = re.compile(r"^([ \t]*(?:>[ \t]*)*)(\d{1,9})[.)][ \t]+")
 _MONTH = (
     r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
     r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
@@ -61,17 +65,43 @@ _VERSION_RES = (
     re.compile(r"\bv\d+(?:\.\d+)*(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\b"),
     re.compile(r"\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\b"),
     re.compile(r"\b(?:version|ver\.?)\s+\d+(?:\.\d+)+(?:-[0-9A-Za-z.-]+)?\b", re.IGNORECASE),
-    re.compile(r"\b[A-Za-z][A-Za-z0-9._-]*/\d+\b"),
+    re.compile(r"\brefinery\.[a-z][a-z0-9_.-]*/\d+\b"),
 )
-_IDENT_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_]*-\d+(?:[.-][A-Za-z0-9_]+)*\b")
+_KNOWN_UNIT_SUFFIXES = frozenset(
+    {
+        "",
+        "%",
+        "×",
+        "x",
+        "X",
+        "s",
+        "ms",
+        "us",
+        "µs",
+        "ns",
+        "B",
+        "KB",
+        "MB",
+        "GB",
+        "TB",
+        "KiB",
+        "MiB",
+        "GiB",
+        "TiB",
+        "Hz",
+        "kHz",
+        "MHz",
+        "GHz",
+    }
+)
 _NUMBER_RE = re.compile(
-    r"(?<![A-Za-z0-9_])"
-    r"(?P<sign>[+-])?"
-    r"(?P<core>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?)"
-    r"(?P<suffix>GiB|MiB|KiB|TiB|GB|MB|KB|TB|GHz|MHz|kHz|Hz|ms|us|µs|ns|[xX×%sB])?"
-    r"(?![A-Za-z0-9_])"
+    r"(?<![A-Za-z0-9.])(?<![A-Za-z0-9]_)"
+    r"(?P<sign>[+\-\u2212])?"
+    r"(?P<core>(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)"
+    r"(?P<suffix>(?:[x×]\d+(?:[x×]\d+)*|%|×|[A-Za-zµ]+(?:/[A-Za-zµ]+)*))?"
+    r"(?!\.\d)(?![A-Za-z0-9])(?!_[A-Za-z0-9])"
 )
-_SIGN_PRECEDERS = frozenset(" \t\n([{:;,=~≈<>")
+_SIGN_PRECEDERS = frozenset(" \t\n([{:;,=~≈<>*_")
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{4,40}$")
 _FILE_LINE_RE = re.compile(r"^(?P<path>.+):(?P<line>\d+)$")
 _ABBREV_RE = re.compile(r"(?:^|\s)(?:e\.g|i\.e|vs|etc|fig|eq|no|dr|cf|al|ver)$", re.IGNORECASE)
@@ -83,6 +113,10 @@ _TABLE_ROW_RE = re.compile(r"^[ \t]*\|")
 
 class ClaimsInputError(ValueError):
     """Raised when a fact sheet, task records file, or claim-checker input is invalid."""
+
+
+class ClaimsToolError(RuntimeError):
+    """Raised when a required external tool (such as ``git``) is missing."""
 
 
 @dataclass(frozen=True)
@@ -97,7 +131,11 @@ class _ClaimSpan:
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    return isinstance(value, float) and math.isfinite(value)
 
 
 def _is_int(value: Any) -> bool:
@@ -126,7 +164,7 @@ def _load_json_object(path: Path, *, label: str) -> dict[str, Any]:
         doc = json.loads(
             raw, object_pairs_hook=_reject_duplicate_keys, parse_constant=_reject_non_finite
         )
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, ValueError, RecursionError) as exc:
         raise ClaimsInputError(f"invalid JSON in {label}: {exc}") from exc
     if not isinstance(doc, dict):
         raise ClaimsInputError(f"{label}: expected a JSON object")
@@ -218,6 +256,38 @@ def validate_records(doc: Any, *, label: str = "records") -> dict[str, Any]:
         val = doc["unparsed_review_lines"]
         if not _is_int(val) or val < 0:
             raise ClaimsInputError(f"{label}.unparsed_review_lines: expected non-negative int")
+
+    for i, ms in enumerate(doc["milestones"]):
+        if "issue" in ms and not _is_int(ms["issue"]):
+            raise ClaimsInputError(f"{label}.milestones[{i}].issue: expected int")
+        for fld in ("tasks_total", "tasks_closed"):
+            if fld in ms and (not _is_int(ms[fld]) or ms[fld] < 0):
+                raise ClaimsInputError(f"{label}.milestones[{i}].{fld}: expected non-negative int")
+
+    for i, task in enumerate(doc["tasks"]):
+        if "issue" in task and not _is_int(task["issue"]):
+            raise ClaimsInputError(f"{label}.tasks[{i}].issue: expected int")
+        if "pr" in task and task["pr"] is not None:
+            pr = task["pr"]
+            if not isinstance(pr, dict) or ("number" in pr and not _is_int(pr["number"])):
+                raise ClaimsInputError(f"{label}.tasks[{i}].pr: expected object with int number")
+        if "reviews" in task:
+            reviews = task["reviews"]
+            if not isinstance(reviews, list) or any(
+                not isinstance(r, dict) or ("round" in r and not _is_int(r["round"]))
+                for r in reviews
+            ):
+                raise ClaimsInputError(f"{label}.tasks[{i}].reviews: expected list of review dicts")
+
+    for i, exp in enumerate(doc["explorations"]):
+        if "issue" in exp and not _is_int(exp["issue"]):
+            raise ClaimsInputError(f"{label}.explorations[{i}].issue: expected int")
+
+    for i, dec in enumerate(doc["decisions"]):
+        if "issue" in dec and dec["issue"] is not None and not _is_int(dec["issue"]):
+            raise ClaimsInputError(f"{label}.decisions[{i}].issue: expected int or null")
+        if "adr" in dec and dec["adr"] is not None and not isinstance(dec["adr"], str):
+            raise ClaimsInputError(f"{label}.decisions[{i}].adr: expected str or null")
     return doc
 
 
@@ -271,12 +341,15 @@ def _mask_fenced_blocks(text: str) -> tuple[str, set[int]]:
     return "\n".join(out_lines), fenced_lines
 
 
-def _mask_comments_and_inline_code(text: str) -> str:
+def _mask_comments_and_inline_code(text: str, starts: list[int], fenced_lines: set[int]) -> str:
     """Mask HTML comments and CommonMark inline code spans left-to-right, preserving newlines."""
     buf = list(text)
     i = 0
     n = len(text)
     while i < n:
+        if text[i] == "\\" and i + 1 < n and text[i + 1] == "`":
+            i += 2
+            continue
         if text.startswith("<!--", i):
             close = text.find("-->", i + 4)
             if close != -1:
@@ -291,6 +364,15 @@ def _mask_comments_and_inline_code(text: str) -> str:
             j = run_end
             closed = False
             while j < n:
+                if text[j] == "\n":
+                    next_line = _offset_to_line(j + 1, starts)
+                    if next_line in fenced_lines:
+                        break
+                    k = j + 1
+                    while k < n and text[k] in " \t":
+                        k += 1
+                    if k == n or text[k] == "\n":
+                        break
                 if text[j] == "`":
                     c_end = j
                     while c_end < n and text[c_end] == "`":
@@ -308,6 +390,31 @@ def _mask_comments_and_inline_code(text: str) -> str:
             continue
         i += 1
     return "".join(buf)
+
+
+def _mask_list_ordinals(original_lines: list[str], text: str, fenced_lines: set[int]) -> str:
+    """Mask ordered list markers only at block starts (or ``1.`` per CommonMark)."""
+    lines = text.split("\n")
+    out: list[str] = []
+    can_start_list = True
+    for idx, (orig, masked) in enumerate(zip(original_lines, lines, strict=True)):
+        lineno = idx + 1
+        stripped = orig.strip()
+        is_blank = not stripped or lineno in fenced_lines or _HR_RE.match(orig) is not None
+        is_heading = _HEADING_RE.match(orig) is not None
+        m = _LIST_ORDINAL_LINE_RE.match(orig)
+        if m is not None and (can_start_list or m.group(2) == "1"):
+            out.append(" " * m.end() + masked[m.end() :])
+            can_start_list = True
+        else:
+            out.append(masked)
+            can_start_list = (
+                is_blank
+                or is_heading
+                or _LIST_ITEM_RE.match(orig) is not None
+                or orig.lstrip(" \t").startswith(">")
+            )
+    return "\n".join(out)
 
 
 def _mask_regex(text: str, patterns: Sequence[re.Pattern[str]]) -> str:
@@ -345,13 +452,20 @@ def _resolve_contained_file(base_dir: Path | None, raw_rel: str) -> tuple[Path, 
     return target, target.relative_to(root).as_posix()
 
 
-def _git_available(base_dir: Path | None) -> bool:
-    return base_dir is not None and (base_dir / ".git").exists() and shutil.which("git") is not None
+def _require_git() -> str:
+    git_bin = shutil.which("git")
+    if git_bin is None:
+        raise ClaimsToolError("missing required external program: git")
+    return git_bin
 
 
-def _git_commit_exists(base_dir: Path, sha: str) -> bool:
+def _is_git_root(base_dir: Path | None) -> bool:
+    return base_dir is not None and (base_dir / ".git").exists()
+
+
+def _git_commit_exists(git_bin: str, base_dir: Path, sha: str) -> bool:
     proc = subprocess.run(
-        ["git", "-C", str(base_dir), "cat-file", "-t", sha],
+        [git_bin, "-C", str(base_dir), "cat-file", "-t", sha],
         capture_output=True,
         text=True,
         check=False,
@@ -359,11 +473,19 @@ def _git_commit_exists(base_dir: Path, sha: str) -> bool:
     return proc.returncode == 0 and proc.stdout.strip() == "commit"
 
 
-def _git_file_lines(base_dir: Path, sha: str, rel_path: str) -> int | None:
-    proc = subprocess.run(
-        ["git", "-C", str(base_dir), "cat-file", "-p", f"{sha}:{rel_path}"],
+def _git_file_lines(git_bin: str, base_dir: Path, sha: str, rel_path: str) -> int | None:
+    spec = f"{sha}:{rel_path}"
+    kind = subprocess.run(
+        [git_bin, "-C", str(base_dir), "cat-file", "-t", spec],
         capture_output=True,
         text=True,
+        check=False,
+    )
+    if kind.returncode != 0 or kind.stdout.strip() != "blob":
+        return None
+    proc = subprocess.run(
+        [git_bin, "-C", str(base_dir), "cat-file", "-p", spec],
+        capture_output=True,
         check=False,
     )
     if proc.returncode != 0:
@@ -378,8 +500,8 @@ def _resolve_handle_internal(
     *,
     base_dir: Path | None = None,
     runs: Collection[str] | None = None,
-    cited_commit: str | None = None,
-    fact_dirs: Sequence[tuple[dict[str, Any], Path]] = (),
+    cited_commit: tuple[str, bool] | None = None,
+    fact_dirs: FactDirs = (),
 ) -> str | None:
     if ":" not in handle:
         return None
@@ -443,12 +565,15 @@ def _resolve_handle_internal(
             line_num = int(m.group("line"))
             if line_num < 1:
                 return None
-        if cited_commit is not None and _git_available(base_dir):
+        if cited_commit is not None:
+            sha, commit_ok = cited_commit
+            if not commit_ok or not _is_git_root(base_dir):
+                return None
             assert base_dir is not None
             rel = _validate_rel_path(rel_str)
             if rel is None:
                 return None
-            total = _git_file_lines(base_dir, cited_commit, rel.as_posix())
+            total = _git_file_lines(_require_git(), base_dir, sha, rel.as_posix())
             if total is None or (line_num is not None and line_num > total):
                 return None
             suffix = f":{line_num}" if line_num is not None else ""
@@ -468,10 +593,11 @@ def _resolve_handle_internal(
         return f"file:{norm_rel}"
 
     if prefix == "commit":
-        if not _COMMIT_SHA_RE.fullmatch(value) or not _git_available(base_dir):
+        git_bin = _require_git()
+        if not _COMMIT_SHA_RE.fullmatch(value) or not _is_git_root(base_dir):
             return None
         assert base_dir is not None
-        return f"git:{value}" if _git_commit_exists(base_dir, value) else None
+        return f"git:{value}" if _git_commit_exists(git_bin, base_dir, value) else None
 
     if prefix == "run":
         if runs is not None and value in runs:
@@ -488,12 +614,18 @@ def resolve_handle(
     *,
     base_dir: Path | None = None,
     runs: Collection[str] | None = None,
+    fact_dirs: FactDirs = (),
 ) -> str | None:
     """Resolve an evidence handle against loaded facts, task records, and referenced files."""
     validated_facts = [validate_fact_sheet(sheet) for sheet in facts]
     validated_records = validate_records(records) if records is not None else None
     return _resolve_handle_internal(
-        handle, validated_facts, validated_records, base_dir=base_dir, runs=runs
+        handle,
+        validated_facts,
+        validated_records,
+        base_dir=base_dir,
+        runs=runs,
+        fact_dirs=fact_dirs,
     )
 
 
@@ -522,7 +654,8 @@ def _matches_decimal(
 
 
 def _parse_number_spec(core: str, sign: str) -> tuple[Decimal, int, int | None] | None:
-    cleaned = f"{sign}{core.replace(',', '')}"
+    norm_sign = "-" if sign == "\u2212" else sign
+    cleaned = f"{norm_sign}{core.replace(',', '')}"
     try:
         target = Decimal(cleaned)
     except InvalidOperation:
@@ -563,6 +696,8 @@ def _collect_numeric_sources(facts: Facts, records: Records) -> list[tuple[Decim
 def _match_number(
     core: str, sign: str, suffix: str, numeric_sources: Sequence[tuple[Decimal, str]]
 ) -> str | None:
+    if suffix not in _KNOWN_UNIT_SUFFIXES:
+        return None
     spec = _parse_number_spec(core, sign)
     if spec is None:
         return None
@@ -618,17 +753,13 @@ def _build_sentence_map(
             if ch not in ".!?":
                 continue
             k = j + 1
-            while k < line_len and masked[k] in ")]}\"'":
+            while k < line_len and masked[k] in ")]}\"'*_":
                 k += 1
             next_ch = masked[k] if k < line_len else "\n"
             if next_ch not in (" ", "\t", "\n"):
                 continue
-            if ch == ".":
-                prev_ch = masked[j - 1] if j > 0 else " "
-                if prev_ch.isdigit() and j + 1 < line_len and masked[j + 1].isdigit():
-                    continue
-                if _ABBREV_RE.search(masked[:j]):
-                    continue
+            if ch == "." and _ABBREV_RE.search(masked[:j]):
+                continue
             cur_id += 1
 
         if offset + line_len <= n:
@@ -639,15 +770,16 @@ def _build_sentence_map(
     return sent_ids
 
 
-def _check_claims_internal(
+def check_claims(
     draft_text: str,
     facts: Facts,
     records: Records = None,
     *,
     base_dir: Path | None = None,
     runs: Collection[str] | None = None,
-    fact_dirs: Sequence[tuple[dict[str, Any], Path]] = (),
+    fact_dirs: FactDirs = (),
 ) -> dict[str, Any]:
+    """Check numeric, handle, and comparison claims in ``draft_text``."""
     validated_facts = [validate_fact_sheet(sheet) for sheet in facts]
     validated_records = validate_records(records) if records is not None else None
 
@@ -656,44 +788,45 @@ def _check_claims_internal(
     original_lines = normalized.split("\n")
 
     no_fences, fenced_lines = _mask_fenced_blocks(normalized)
-    plain = _mask_comments_and_inline_code(no_fences)
+    plain = _mask_comments_and_inline_code(no_fences, starts, fenced_lines)
     no_urls = _mask_regex(plain, (_URL_RE,))
 
     # Extract handles first and mask them before scanning numbers and comparison words.
     raw_handles: list[tuple[int, int, int, str]] = []
     after_handles_buf = list(no_urls)
     for m in _HANDLE_RE.finditer(no_urls):
+        h_start = m.start("handle")
         token = m.group("handle").rstrip(_HANDLE_TRAILING_PUNCT)
-        if not token or token.endswith(":"):
+        if h_start > 0 and no_urls[h_start - 1] == "_" and token.endswith("_"):
+            token = token.rstrip("_").rstrip(_HANDLE_TRAILING_PUNCT)
+        if ":" not in token or token.endswith(":"):
             continue
-        end = m.start("handle") + len(token)
-        raw_handles.append(
-            (m.start("handle"), end, _offset_to_line(m.start("handle"), starts), token)
-        )
-        _blank_span(after_handles_buf, m.start("handle"), end)
+        end = h_start + len(token)
+        raw_handles.append((h_start, end, _offset_to_line(h_start, starts), token))
+        _blank_span(after_handles_buf, h_start, end)
     after_handles = "".join(after_handles_buf)
 
-    # Mask dates, versions, identifiers, and list ordinals before scanning numbers.
-    for_numbers = _mask_regex(
-        after_handles, (_LIST_ORDINAL_RE, *_DATE_RES, *_VERSION_RES, _IDENT_RE)
-    )
+    # Mask list-marker ordinals, dates, and versions before scanning numbers.
+    no_ordinals = _mask_list_ordinals(original_lines, after_handles, fenced_lines)
+    for_numbers = _mask_regex(no_ordinals, (*_DATE_RES, *_VERSION_RES))
 
-    # Build sentence map using text where handles, dates, versions, and decimal dots are masked.
+    # Build sentence map using text where handles, dates, versions, and numbers are masked.
     sent_mask_buf = list(for_numbers)
     for m in _NUMBER_RE.finditer(for_numbers):
         _blank_span(sent_mask_buf, m.start(), m.end())
     sent_ids = _build_sentence_map(original_lines, "".join(sent_mask_buf), fenced_lines)
 
-    # Resolve commit handles first so file: handles in the same sentence can check at that commit.
-    resolved_commits_by_sent: dict[int, str] = {}
+    # Resolve commit handles first and record every cited commit (resolved or not) per sentence.
+    cited_commits_by_sent: dict[int, tuple[str, bool]] = {}
     handle_claims: list[_ClaimSpan] = []
     for start, end, line, token in raw_handles:
         if token.startswith("commit:"):
             src = _resolve_handle_internal(
                 token, validated_facts, validated_records, base_dir=base_dir, runs=runs
             )
-            if src is not None:
-                resolved_commits_by_sent.setdefault(sent_ids[start], token.split(":", 1)[1])
+            cited_commits_by_sent.setdefault(
+                sent_ids[start], (token.split(":", 1)[1], src is not None)
+            )
             handle_claims.append(
                 _ClaimSpan(start, end, line, token, "handle", src is not None, src)
             )
@@ -702,7 +835,7 @@ def _check_claims_internal(
         if token.startswith("commit:"):
             continue
         cited_commit = (
-            resolved_commits_by_sent.get(sent_ids[start]) if token.startswith("file:") else None
+            cited_commits_by_sent.get(sent_ids[start]) if token.startswith("file:") else None
         )
         src = _resolve_handle_internal(
             token,
@@ -778,15 +911,3 @@ def _check_claims_internal(
             for c in all_claims
         ],
     }
-
-
-def check_claims(
-    draft_text: str,
-    facts: Facts,
-    records: Records = None,
-    *,
-    base_dir: Path | None = None,
-    runs: Collection[str] | None = None,
-) -> dict[str, Any]:
-    """Check numeric, handle, and comparison claims in ``draft_text``."""
-    return _check_claims_internal(draft_text, facts, records, base_dir=base_dir, runs=runs)

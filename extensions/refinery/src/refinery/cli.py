@@ -9,7 +9,13 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from refinery.claims import ClaimsInputError, _check_claims_internal, load_fact_sheet, load_records
+from refinery.claims import (
+    ClaimsInputError,
+    ClaimsToolError,
+    check_claims,
+    load_fact_sheet,
+    load_records,
+)
 from refinery.collect import CollectorError, CollectorInputError, collect_github
 from refinery.registry import RegistryError, load_projects
 from refinery.summary import parse_summary
@@ -116,7 +122,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             draft_text = draft_path.read_text(encoding="utf-8-sig")
             fact_pairs = [(load_fact_sheet(Path(p)), Path(p).resolve().parent) for p in args.facts]
             records = load_records(Path(args.records)) if args.records is not None else None
-            result = _check_claims_internal(
+            result = check_claims(
                 draft_text,
                 [sheet for sheet, _ in fact_pairs],
                 records,
@@ -126,6 +132,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (ClaimsInputError, OSError, UnicodeDecodeError) as exc:
             print(f"tf-refinery check-claims: {exc}", file=sys.stderr)
             return 2
+        except ClaimsToolError as exc:
+            print(f"tf-refinery check-claims: {exc}", file=sys.stderr)
+            return 1
         print(json.dumps(result, indent=2, ensure_ascii=True))
         return 0 if all(c["resolved"] for c in result["claims"]) else 1
     pending = {
