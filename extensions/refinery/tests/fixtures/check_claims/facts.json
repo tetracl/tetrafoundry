@@ -1,0 +1,22 @@
+{
+  "schema": "refinery.facts/1",
+  "id": "bench-2026-12-10",
+  "project": "example",
+  "created": "2026-12-10T07:00:00Z",
+  "source": "solver-bench",
+  "facts": {
+    "speedup.n2048": 2.0937,
+    "memory_reduction_pct": 14.8,
+    "rel_error.n2048": 1.24e-06,
+    "converged": true,
+    "solver_name": "lu-sparse"
+  },
+  "noise": {
+    "speedup.n2048": 0.04,
+    "memory_reduction_pct": 0.5,
+    "rel_error.n2048": null
+  },
+  "figures": [
+    "figures/speedup.svg"
+  ]
+}
