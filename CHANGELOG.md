@@ -6,6 +6,13 @@ the rules in [WORKFLOW.md](WORKFLOW.md#versions-and-releases).
 
 ## Unreleased
 
+### Changed
+
+- Default reviewer model in `kit/AGENTS.md` (`Reviewers`): switched from
+  Claude Opus at extra-high effort to Codex Astra at high reasoning effort.
+  To adopt this change, projects merge the `Reviewers` section of `AGENTS.md`
+  by hand.
+
 ## 0.2.0
 
 ### Added
