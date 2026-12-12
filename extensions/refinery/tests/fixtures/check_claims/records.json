@@ -1,0 +1,41 @@
+{
+  "schema": "refinery.records/1",
+  "project": "example",
+  "collected": "2026-12-10T07:00:00Z",
+  "kit_version": "0.2.0",
+  "unparsed_review_lines": 0,
+  "milestones": [
+    {"id": "M1", "issue": 1, "title": "M1: Core solver", "state": "open", "tasks_total": 4, "tasks_closed": 3}
+  ],
+  "tasks": [
+    {
+      "id": "M1.T0",
+      "issue": 2,
+      "title": "M1.T0: baseline solver",
+      "state": "closed",
+      "labels": ["task"],
+      "blocked_by": [],
+      "stop_notes": [],
+      "pr": {
+        "number": 10,
+        "state": "merged",
+        "draft": false,
+        "ready": false,
+        "merged_at": "2026-12-08T12:00:00Z",
+        "checks": "pass",
+        "summary": {
+          "schema": "refinery.summary/1",
+          "sections": {"achieved": "Implemented baseline solver.", "approach": "Direct LU factorisation.", "tried": "None.", "issues": "None."},
+          "problems": []
+        }
+      },
+      "reviews": [{"round": 1, "findings": []}],
+      "deviations": [],
+      "updated": "2026-12-08T12:00:00Z"
+    }
+  ],
+  "explorations": [],
+  "decisions": [
+    {"issue": 5, "adr": "ADR-0001", "title": "ADR-0001: pivot tolerance default", "state": "closed"}
+  ]
+}

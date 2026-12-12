@@ -2,34 +2,791 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from pathlib import Path
+import bisect
+import json
+import math
+import re
+import shutil
+import subprocess
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Context, Decimal, InvalidOperation
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 FACTS_SCHEMA = "refinery.facts/1"
+RECORDS_SCHEMA = "refinery.records/1"
 CLAIMS_SCHEMA = "refinery.claims/1"
 Facts = Sequence[dict[str, Any]]
 Records = dict[str, Any] | None
+
+_FACTS_KEYS = frozenset(
+    {"schema", "id", "project", "created", "source", "facts", "noise", "figures"}
+)
+_ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
+_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_CONTAINER_PREFIX_RE = re.compile(r"^(?: {0,3}>[ \t]?| {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+)")
+_URL_RE = re.compile(r"https?://[^\s<>()\[\]{}\"']+")
+_HANDLE_RE = re.compile(
+    r"(?<![A-Za-z0-9_:/.-])"
+    r"(?P<handle>"
+    r"pr:\d+"
+    r"|issue:\d+"
+    r"|adr:\d+"
+    r"|commit:[0-9a-fA-F]{4,40}"
+    r"|fact:[A-Za-z0-9._/-]+"
+    r"|fig:[^\s()\[\]{}<>\"'`*]+"
+    r"|file:[^\s()\[\]{}<>\"'`*]+"
+    r"|run:[A-Za-z0-9._:/-]+"
+    r")"
+)
+_HANDLE_TRAILING_PUNCT = ".,;:!?"
+_COMPARISON_RE = re.compile(
+    r"\b(?:faster|slower|larger|smaller|improves|regresses)\b", re.IGNORECASE
+)
+_LIST_ORDINAL_RE = re.compile(r"^[ \t]*(?:>[ \t]*)*\d{1,9}[.)][ \t]+", re.MULTILINE)
+_MONTH = (
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+)
+_DATE_RES = (
+    re.compile(r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?\b"),
+    re.compile(r"\b(?:\d{4}/\d{1,2}/\d{1,2}|\d{1,2}/\d{1,2}/\d{2,4})\b"),
+    re.compile(rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH}\s+\d{{4}}\b", re.IGNORECASE),
+    re.compile(rf"\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,\s*|\s+)\d{{4}}\b", re.IGNORECASE),
+    re.compile(rf"\b{_MONTH}\s+\d{{4}}\b", re.IGNORECASE),
+)
+_VERSION_RES = (
+    re.compile(r"\bv\d+(?:\.\d+)*(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\b"),
+    re.compile(r"\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\b"),
+    re.compile(r"\b(?:version|ver\.?)\s+\d+(?:\.\d+)+(?:-[0-9A-Za-z.-]+)?\b", re.IGNORECASE),
+    re.compile(r"\b[A-Za-z][A-Za-z0-9._-]*/\d+\b"),
+)
+_IDENT_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_]*-\d+(?:[.-][A-Za-z0-9_]+)*\b")
+_NUMBER_RE = re.compile(
+    r"(?<![A-Za-z0-9_])"
+    r"(?P<sign>[+-])?"
+    r"(?P<core>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?)"
+    r"(?P<suffix>GiB|MiB|KiB|TiB|GB|MB|KB|TB|GHz|MHz|kHz|Hz|ms|us|µs|ns|[xX×%sB])?"
+    r"(?![A-Za-z0-9_])"
+)
+_SIGN_PRECEDERS = frozenset(" \t\n([{:;,=~≈<>")
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{4,40}$")
+_FILE_LINE_RE = re.compile(r"^(?P<path>.+):(?P<line>\d+)$")
+_ABBREV_RE = re.compile(r"(?:^|\s)(?:e\.g|i\.e|vs|etc|fig|eq|no|dr|cf|al|ver)$", re.IGNORECASE)
+_HEADING_RE = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
+_LIST_ITEM_RE = re.compile(r"^[ \t]*(?:>[ \t]*)*(?:[-*+]|\d{1,9}[.)])[ \t]+")
+_HR_RE = re.compile(r"^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")
+_TABLE_ROW_RE = re.compile(r"^[ \t]*\|")
 
 
 class ClaimsInputError(ValueError):
     """Raised when a fact sheet, task records file, or claim-checker input is invalid."""
 
 
+@dataclass(frozen=True)
+class _ClaimSpan:
+    start: int
+    end: int
+    line: int
+    text: str
+    kind: str
+    resolved: bool
+    source: str | None
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in out:
+            raise ClaimsInputError(f"duplicate JSON key: {key!r}")
+        out[key] = val
+    return out
+
+
+def _reject_non_finite(token: str) -> Any:
+    raise ClaimsInputError(f"non-finite JSON constant: {token!r}")
+
+
+def _load_json_object(path: Path, *, label: str) -> dict[str, Any]:
+    try:
+        raw = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ClaimsInputError(f"cannot read {label}: {exc}") from exc
+    try:
+        doc = json.loads(
+            raw, object_pairs_hook=_reject_duplicate_keys, parse_constant=_reject_non_finite
+        )
+    except json.JSONDecodeError as exc:
+        raise ClaimsInputError(f"invalid JSON in {label}: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise ClaimsInputError(f"{label}: expected a JSON object")
+    return doc
+
+
+def _require_str(value: Any, *, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ClaimsInputError(f"{field}: expected a non-empty string")
+    return value
+
+
+def _validate_iso_ts(value: Any, *, field: str) -> None:
+    raw = _require_str(value, field=field).strip()
+    if not _ISO_UTC_RE.fullmatch(raw):
+        raise ClaimsInputError(f"{field}: invalid ISO-8601 UTC timestamp {value!r}")
+    try:
+        datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ClaimsInputError(f"{field}: invalid ISO-8601 UTC timestamp {value!r}") from exc
+
+
+def validate_fact_sheet(doc: Any, *, label: str = "fact sheet") -> dict[str, Any]:
+    """Validate an in-memory ``refinery.facts/1`` document."""
+    if not isinstance(doc, dict):
+        raise ClaimsInputError(f"{label}: expected a JSON object")
+    missing = sorted(_FACTS_KEYS - set(doc))
+    if missing:
+        raise ClaimsInputError(f"{label}: missing required key(s): {', '.join(missing)}")
+    unknown = sorted(set(doc) - _FACTS_KEYS)
+    if unknown:
+        raise ClaimsInputError(f"{label}: unknown key(s): {', '.join(unknown)}")
+    if doc["schema"] != FACTS_SCHEMA:
+        raise ClaimsInputError(f"{label}: expected schema {FACTS_SCHEMA!r}, got {doc['schema']!r}")
+    for key in ("id", "project", "source"):
+        _require_str(doc[key], field=f"{label}.{key}")
+    _validate_iso_ts(doc["created"], field=f"{label}.created")
+
+    facts = doc["facts"]
+    if not isinstance(facts, dict):
+        raise ClaimsInputError(f"{label}.facts: expected a mapping")
+    for k, v in facts.items():
+        if not isinstance(k, str) or not k or any(ch.isspace() for ch in k):
+            raise ClaimsInputError(f"{label}.facts: invalid fact key {k!r}")
+        if not (isinstance(v, (bool, str)) or _is_number(v)):
+            raise ClaimsInputError(f"{label}.facts[{k!r}]: expected finite number, string, or bool")
+
+    noise = doc["noise"]
+    if not isinstance(noise, dict):
+        raise ClaimsInputError(f"{label}.noise: expected a mapping")
+    for k, v in noise.items():
+        if not isinstance(k, str) or k not in facts:
+            raise ClaimsInputError(f"{label}.noise: key {k!r} is not present in facts")
+        if not _is_number(facts[k]):
+            raise ClaimsInputError(f"{label}.noise[{k!r}]: noise requires a numeric fact")
+        if v is not None and (not _is_number(v) or v < 0):
+            raise ClaimsInputError(
+                f"{label}.noise[{k!r}]: expected non-negative finite number or null"
+            )
+
+    figures = doc["figures"]
+    if not isinstance(figures, list) or any(
+        not isinstance(item, str) or not item.strip() for item in figures
+    ):
+        raise ClaimsInputError(f"{label}.figures: expected a list of non-empty strings")
+    return doc
+
+
 def load_fact_sheet(path: Path) -> dict[str, Any]:
     """Load and validate a ``refinery.facts/1`` JSON document."""
-    raise NotImplementedError("load_fact_sheet is implemented in M2.T4")
+    doc = _load_json_object(path, label=path.name)
+    return validate_fact_sheet(doc, label=path.name)
+
+
+def validate_records(doc: Any, *, label: str = "records") -> dict[str, Any]:
+    """Validate an in-memory ``refinery.records/1`` document."""
+    if not isinstance(doc, dict):
+        raise ClaimsInputError(f"{label}: expected a JSON object")
+    if doc.get("schema") != RECORDS_SCHEMA:
+        raise ClaimsInputError(
+            f"{label}: expected schema {RECORDS_SCHEMA!r}, got {doc.get('schema')!r}"
+        )
+    _require_str(doc.get("project"), field=f"{label}.project")
+    for section in ("milestones", "tasks", "explorations", "decisions"):
+        items = doc.get(section)
+        if not isinstance(items, list) or any(not isinstance(it, dict) for it in items):
+            raise ClaimsInputError(f"{label}.{section}: expected a list of objects")
+    if "unparsed_review_lines" in doc:
+        val = doc["unparsed_review_lines"]
+        if not _is_int(val) or val < 0:
+            raise ClaimsInputError(f"{label}.unparsed_review_lines: expected non-negative int")
+    return doc
+
+
+def load_records(path: Path) -> dict[str, Any]:
+    """Load and validate a ``refinery.records/1`` JSON document."""
+    doc = _load_json_object(path, label=path.name)
+    return validate_records(doc, label=path.name)
+
+
+def _blank_span(buf: list[str], start: int, end: int) -> None:
+    for idx in range(start, end):
+        if buf[idx] != "\n":
+            buf[idx] = " "
+
+
+def _strip_containers(line: str) -> str:
+    while (m := _CONTAINER_PREFIX_RE.match(line)) is not None:
+        line = line[m.end() :]
+    return line
+
+
+def _mask_fenced_blocks(text: str) -> tuple[str, set[int]]:
+    """Mask fenced code blocks with spaces (preserving newlines) and return fenced 1-based lines."""
+    out_lines: list[str] = []
+    fenced_lines: set[int] = set()
+    fence_char: str | None = None
+    fence_len = 0
+
+    for lineno, line in enumerate(text.split("\n"), start=1):
+        rest = _strip_containers(line)
+        if fence_char is not None:
+            fenced_lines.add(lineno)
+            out_lines.append(" " * len(line))
+            stripped = rest.lstrip(" \t")
+            trimmed = stripped.rstrip(" \t")
+            if (
+                len(rest) - len(stripped) <= 3
+                and len(trimmed) >= fence_len
+                and set(trimmed) == {fence_char}
+            ):
+                fence_char = None
+            continue
+        opened = _FENCE_OPEN_RE.match(rest)
+        if opened is not None and not (opened.group(1)[0] == "`" and "`" in opened.group(2)):
+            fence_char, fence_len = opened.group(1)[0], len(opened.group(1))
+            fenced_lines.add(lineno)
+            out_lines.append(" " * len(line))
+            continue
+        out_lines.append(line)
+
+    return "\n".join(out_lines), fenced_lines
+
+
+def _mask_comments_and_inline_code(text: str) -> str:
+    """Mask HTML comments and CommonMark inline code spans left-to-right, preserving newlines."""
+    buf = list(text)
+    i = 0
+    n = len(text)
+    while i < n:
+        if text.startswith("<!--", i):
+            close = text.find("-->", i + 4)
+            if close != -1:
+                _blank_span(buf, i, close + 3)
+                i = close + 3
+                continue
+        if text[i] == "`":
+            run_end = i
+            while run_end < n and text[run_end] == "`":
+                run_end += 1
+            tick_len = run_end - i
+            j = run_end
+            closed = False
+            while j < n:
+                if text[j] == "`":
+                    c_end = j
+                    while c_end < n and text[c_end] == "`":
+                        c_end += 1
+                    if c_end - j == tick_len:
+                        _blank_span(buf, i, c_end)
+                        i = c_end
+                        closed = True
+                        break
+                    j = c_end
+                else:
+                    j += 1
+            if not closed:
+                i = run_end
+            continue
+        i += 1
+    return "".join(buf)
+
+
+def _mask_regex(text: str, patterns: Sequence[re.Pattern[str]]) -> str:
+    buf = list(text)
+    for rx in patterns:
+        for m in rx.finditer(text):
+            _blank_span(buf, m.start(), m.end())
+    return "".join(buf)
+
+
+def _line_starts(text: str) -> list[int]:
+    return [0, *(idx + 1 for idx, ch in enumerate(text) if ch == "\n")]
+
+
+def _offset_to_line(offset: int, starts: list[int]) -> int:
+    return bisect.bisect_right(starts, offset)
+
+
+def _validate_rel_path(raw_rel: str) -> PurePosixPath | None:
+    if not raw_rel or "\x00" in raw_rel or "\\" in raw_rel or raw_rel.startswith(("/", "~")):
+        return None
+    rel = PurePosixPath(raw_rel)
+    if rel.is_absolute() or ".." in rel.parts or rel.as_posix() == ".":
+        return None
+    return rel
+
+
+def _resolve_contained_file(base_dir: Path | None, raw_rel: str) -> tuple[Path, str] | None:
+    if base_dir is None or _validate_rel_path(raw_rel) is None:
+        return None
+    root = base_dir.resolve()
+    target = (root / raw_rel).resolve()
+    if target == root or not target.is_relative_to(root) or not target.is_file():
+        return None
+    return target, target.relative_to(root).as_posix()
+
+
+def _git_available(base_dir: Path | None) -> bool:
+    return base_dir is not None and (base_dir / ".git").exists() and shutil.which("git") is not None
+
+
+def _git_commit_exists(base_dir: Path, sha: str) -> bool:
+    proc = subprocess.run(
+        ["git", "-C", str(base_dir), "cat-file", "-t", sha],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode == 0 and proc.stdout.strip() == "commit"
+
+
+def _git_file_lines(base_dir: Path, sha: str, rel_path: str) -> int | None:
+    proc = subprocess.run(
+        ["git", "-C", str(base_dir), "cat-file", "-p", f"{sha}:{rel_path}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    return len(proc.stdout.splitlines())
+
+
+def _resolve_handle_internal(
+    handle: str,
+    facts: Facts,
+    records: Records = None,
+    *,
+    base_dir: Path | None = None,
+    runs: Collection[str] | None = None,
+    cited_commit: str | None = None,
+    fact_dirs: Sequence[tuple[dict[str, Any], Path]] = (),
+) -> str | None:
+    if ":" not in handle:
+        return None
+    prefix, value = handle.split(":", 1)
+    if not value:
+        return None
+
+    if prefix == "fact":
+        for sheet in facts:
+            if value in sheet["facts"]:
+                return f"fact:{value}"
+        return None
+
+    if prefix == "pr":
+        if records is None or not value.isdigit():
+            return None
+        pr_num = int(value)
+        for task in records.get("tasks", []):
+            pr = task.get("pr")
+            if isinstance(pr, dict) and _is_int(pr.get("number")) and pr["number"] == pr_num:
+                return f"records:pr:{pr_num}"
+        return None
+
+    if prefix == "issue":
+        if records is None or not value.isdigit():
+            return None
+        issue_num = int(value)
+        for section in ("milestones", "tasks", "explorations", "decisions"):
+            for item in records.get(section, []):
+                if _is_int(item.get("issue")) and item["issue"] == issue_num:
+                    return f"records:issue:{issue_num}"
+        return None
+
+    if prefix == "adr":
+        if records is None or not value.isdigit():
+            return None
+        expected_adr = f"ADR-{value}"
+        for dec in records.get("decisions", []):
+            adr = dec.get("adr")
+            if isinstance(adr, str) and adr.upper() == expected_adr.upper():
+                return f"records:adr:{adr}"
+        return None
+
+    if prefix == "fig":
+        resolved = _resolve_contained_file(base_dir, value)
+        if resolved is not None:
+            return f"fig:{resolved[1]}"
+        for sheet, fdir in fact_dirs:
+            if value in sheet["figures"]:
+                alt = _resolve_contained_file(fdir, value)
+                if alt is not None:
+                    return f"fig:{alt[1]}"
+        return None
+
+    if prefix == "file":
+        line_num: int | None = None
+        rel_str = value
+        m = _FILE_LINE_RE.match(value)
+        if m is not None:
+            rel_str = m.group("path")
+            line_num = int(m.group("line"))
+            if line_num < 1:
+                return None
+        if cited_commit is not None and _git_available(base_dir):
+            assert base_dir is not None
+            rel = _validate_rel_path(rel_str)
+            if rel is None:
+                return None
+            total = _git_file_lines(base_dir, cited_commit, rel.as_posix())
+            if total is None or (line_num is not None and line_num > total):
+                return None
+            suffix = f":{line_num}" if line_num is not None else ""
+            return f"file:{rel.as_posix()}{suffix}"
+        resolved = _resolve_contained_file(base_dir, rel_str)
+        if resolved is None:
+            return None
+        target, norm_rel = resolved
+        if line_num is not None:
+            try:
+                total = len(target.read_text(encoding="utf-8", errors="replace").splitlines())
+            except OSError:
+                return None
+            if line_num > total:
+                return None
+            return f"file:{norm_rel}:{line_num}"
+        return f"file:{norm_rel}"
+
+    if prefix == "commit":
+        if not _COMMIT_SHA_RE.fullmatch(value) or not _git_available(base_dir):
+            return None
+        assert base_dir is not None
+        return f"git:{value}" if _git_commit_exists(base_dir, value) else None
+
+    if prefix == "run":
+        if runs is not None and value in runs:
+            return f"run:{value}"
+        return None
+
+    return None
 
 
 def resolve_handle(
-    handle: str, facts: Facts, records: Records = None, *, base_dir: Path | None = None
+    handle: str,
+    facts: Facts,
+    records: Records = None,
+    *,
+    base_dir: Path | None = None,
+    runs: Collection[str] | None = None,
 ) -> str | None:
     """Resolve an evidence handle against loaded facts, task records, and referenced files."""
-    raise NotImplementedError("resolve_handle is implemented in M2.T4")
+    validated_facts = [validate_fact_sheet(sheet) for sheet in facts]
+    validated_records = validate_records(records) if records is not None else None
+    return _resolve_handle_internal(
+        handle, validated_facts, validated_records, base_dir=base_dir, runs=runs
+    )
+
+
+def _matches_decimal(
+    target: Decimal,
+    sig_figs: int,
+    zero_decimals: int | None,
+    candidate: Decimal,
+) -> bool:
+    if target == 0:
+        if zero_decimals is None:
+            return candidate == 0
+        quantum = Decimal(10) ** (-zero_decimals)
+        if abs(candidate) >= quantum:
+            return False
+        return any(
+            candidate.quantize(quantum, rounding=mode) == 0
+            for mode in (ROUND_HALF_UP, ROUND_HALF_EVEN)
+        )
+    if candidate == 0:
+        return False
+    return any(
+        Context(prec=sig_figs, rounding=mode).plus(candidate) == target
+        for mode in (ROUND_HALF_UP, ROUND_HALF_EVEN)
+    )
+
+
+def _parse_number_spec(core: str, sign: str) -> tuple[Decimal, int, int | None] | None:
+    cleaned = f"{sign}{core.replace(',', '')}"
+    try:
+        target = Decimal(cleaned)
+    except InvalidOperation:
+        return None
+    mantissa = re.split(r"[eE]", core.replace(",", ""), maxsplit=1)[0]
+    if target == 0:
+        zero_decimals = len(mantissa.split(".", 1)[1]) if "." in mantissa else None
+        return target, 1, zero_decimals
+    digits = mantissa.replace(".", "").lstrip("0")
+    return target, max(1, len(digits)), None
+
+
+def _collect_numeric_sources(facts: Facts, records: Records) -> list[tuple[Decimal, str]]:
+    sources: list[tuple[Decimal, str]] = []
+    for sheet in facts:
+        for key in sorted(sheet["facts"]):
+            val = sheet["facts"][key]
+            if _is_number(val):
+                sources.append((Decimal(str(val)), f"fact:{key}"))
+    if records is not None:
+        for ms in records.get("milestones", []):
+            ms_id = ms.get("id", "")
+            for field in ("tasks_closed", "tasks_total"):
+                val = ms.get(field)
+                if _is_int(val):
+                    sources.append((Decimal(val), f"records:milestones.{ms_id}.{field}"))
+        for task in records.get("tasks", []):
+            t_id = task.get("id", "")
+            for rev in task.get("reviews", []):
+                if isinstance(rev, dict) and _is_int(rev.get("round")):
+                    sources.append((Decimal(rev["round"]), f"records:tasks.{t_id}.reviews.round"))
+        unparsed = records.get("unparsed_review_lines")
+        if _is_int(unparsed):
+            sources.append((Decimal(unparsed), "records:unparsed_review_lines"))
+    return sources
+
+
+def _match_number(
+    core: str, sign: str, suffix: str, numeric_sources: Sequence[tuple[Decimal, str]]
+) -> str | None:
+    spec = _parse_number_spec(core, sign)
+    if spec is None:
+        return None
+    target, sig_figs, zero_decimals = spec
+    is_percent = suffix == "%"
+    for cand, src in numeric_sources:
+        if _matches_decimal(target, sig_figs, zero_decimals, cand):
+            return src
+        if is_percent:
+            ratio_target = target / Decimal(100)
+            ratio_zero_dec = zero_decimals + 2 if zero_decimals is not None else None
+            if _matches_decimal(ratio_target, sig_figs, ratio_zero_dec, cand):
+                return src
+    return None
+
+
+def _build_sentence_map(
+    original_lines: list[str], masked_for_sentences: str, fenced_lines: set[int]
+) -> list[int]:
+    """Assign an integer sentence ID to every character offset in the document."""
+    n = len(masked_for_sentences)
+    sent_ids = [0] * (n + 1)
+    lines = masked_for_sentences.split("\n")
+    cur_id = 0
+    offset = 0
+    prev_was_block = True
+
+    for idx, (orig, masked) in enumerate(zip(original_lines, lines, strict=True)):
+        lineno = idx + 1
+        line_len = len(masked)
+        stripped = orig.strip()
+        is_blank = not stripped or lineno in fenced_lines or _HR_RE.match(orig) is not None
+        is_heading = _HEADING_RE.match(orig) is not None
+        is_list = _LIST_ITEM_RE.match(orig) is not None
+        is_table = _TABLE_ROW_RE.match(orig) is not None
+
+        if is_blank:
+            cur_id += 1
+            for pos in range(offset, offset + line_len + 1):
+                if pos <= n:
+                    sent_ids[pos] = cur_id
+            prev_was_block = True
+            offset += line_len + 1
+            continue
+
+        if prev_was_block or is_heading or is_list or is_table:
+            cur_id += 1
+
+        for j in range(line_len):
+            pos = offset + j
+            sent_ids[pos] = cur_id
+            ch = masked[j]
+            if ch not in ".!?":
+                continue
+            k = j + 1
+            while k < line_len and masked[k] in ")]}\"'":
+                k += 1
+            next_ch = masked[k] if k < line_len else "\n"
+            if next_ch not in (" ", "\t", "\n"):
+                continue
+            if ch == ".":
+                prev_ch = masked[j - 1] if j > 0 else " "
+                if prev_ch.isdigit() and j + 1 < line_len and masked[j + 1].isdigit():
+                    continue
+                if _ABBREV_RE.search(masked[:j]):
+                    continue
+            cur_id += 1
+
+        if offset + line_len <= n:
+            sent_ids[offset + line_len] = cur_id
+        prev_was_block = is_heading or is_table
+        offset += line_len + 1
+
+    return sent_ids
+
+
+def _check_claims_internal(
+    draft_text: str,
+    facts: Facts,
+    records: Records = None,
+    *,
+    base_dir: Path | None = None,
+    runs: Collection[str] | None = None,
+    fact_dirs: Sequence[tuple[dict[str, Any], Path]] = (),
+) -> dict[str, Any]:
+    validated_facts = [validate_fact_sheet(sheet) for sheet in facts]
+    validated_records = validate_records(records) if records is not None else None
+
+    normalized = draft_text.replace("\r\n", "\n").replace("\r", "\n")
+    starts = _line_starts(normalized)
+    original_lines = normalized.split("\n")
+
+    no_fences, fenced_lines = _mask_fenced_blocks(normalized)
+    plain = _mask_comments_and_inline_code(no_fences)
+    no_urls = _mask_regex(plain, (_URL_RE,))
+
+    # Extract handles first and mask them before scanning numbers and comparison words.
+    raw_handles: list[tuple[int, int, int, str]] = []
+    after_handles_buf = list(no_urls)
+    for m in _HANDLE_RE.finditer(no_urls):
+        token = m.group("handle").rstrip(_HANDLE_TRAILING_PUNCT)
+        if not token or token.endswith(":"):
+            continue
+        end = m.start("handle") + len(token)
+        raw_handles.append(
+            (m.start("handle"), end, _offset_to_line(m.start("handle"), starts), token)
+        )
+        _blank_span(after_handles_buf, m.start("handle"), end)
+    after_handles = "".join(after_handles_buf)
+
+    # Mask dates, versions, identifiers, and list ordinals before scanning numbers.
+    for_numbers = _mask_regex(
+        after_handles, (_LIST_ORDINAL_RE, *_DATE_RES, *_VERSION_RES, _IDENT_RE)
+    )
+
+    # Build sentence map using text where handles, dates, versions, and decimal dots are masked.
+    sent_mask_buf = list(for_numbers)
+    for m in _NUMBER_RE.finditer(for_numbers):
+        _blank_span(sent_mask_buf, m.start(), m.end())
+    sent_ids = _build_sentence_map(original_lines, "".join(sent_mask_buf), fenced_lines)
+
+    # Resolve commit handles first so file: handles in the same sentence can check at that commit.
+    resolved_commits_by_sent: dict[int, str] = {}
+    handle_claims: list[_ClaimSpan] = []
+    for start, end, line, token in raw_handles:
+        if token.startswith("commit:"):
+            src = _resolve_handle_internal(
+                token, validated_facts, validated_records, base_dir=base_dir, runs=runs
+            )
+            if src is not None:
+                resolved_commits_by_sent.setdefault(sent_ids[start], token.split(":", 1)[1])
+            handle_claims.append(
+                _ClaimSpan(start, end, line, token, "handle", src is not None, src)
+            )
+
+    for start, end, line, token in raw_handles:
+        if token.startswith("commit:"):
+            continue
+        cited_commit = (
+            resolved_commits_by_sent.get(sent_ids[start]) if token.startswith("file:") else None
+        )
+        src = _resolve_handle_internal(
+            token,
+            validated_facts,
+            validated_records,
+            base_dir=base_dir,
+            runs=runs,
+            cited_commit=cited_commit,
+            fact_dirs=fact_dirs,
+        )
+        handle_claims.append(_ClaimSpan(start, end, line, token, "handle", src is not None, src))
+
+    # Extract and resolve numbers.
+    numeric_sources = _collect_numeric_sources(validated_facts, validated_records)
+    number_claims: list[_ClaimSpan] = []
+    for m in _NUMBER_RE.finditer(for_numbers):
+        sign = m.group("sign") or ""
+        start = m.start()
+        if sign and start > 0 and for_numbers[start - 1] not in _SIGN_PRECEDERS:
+            sign = ""
+            start = m.start("core")
+        core = m.group("core")
+        suffix = m.group("suffix") or ""
+        text = normalized[start : m.end()]
+        src = _match_number(core, sign, suffix, numeric_sources)
+        number_claims.append(
+            _ClaimSpan(
+                start, m.end(), _offset_to_line(start, starts), text, "number", src is not None, src
+            )
+        )
+
+    # Gather supporting claims per sentence (resolved numbers and resolved fact: handles).
+    supporters: dict[int, tuple[int, str]] = {}
+    for claim in (*number_claims, *handle_claims):
+        if not claim.resolved or claim.source is None:
+            continue
+        if claim.kind == "number" or (claim.kind == "handle" and claim.text.startswith("fact:")):
+            sid = sent_ids[claim.start]
+            prev = supporters.get(sid)
+            if prev is None or claim.start < prev[0]:
+                supporters[sid] = (claim.start, claim.source)
+
+    # Extract and resolve comparison words.
+    comparison_claims: list[_ClaimSpan] = []
+    for m in _COMPARISON_RE.finditer(after_handles):
+        start, end = m.start(), m.end()
+        sup = supporters.get(sent_ids[start])
+        comparison_claims.append(
+            _ClaimSpan(
+                start,
+                end,
+                _offset_to_line(start, starts),
+                normalized[start:end],
+                "comparison",
+                sup is not None,
+                sup[1] if sup is not None else None,
+            )
+        )
+
+    all_claims = sorted(
+        (*handle_claims, *number_claims, *comparison_claims), key=lambda c: (c.start, c.end)
+    )
+    return {
+        "schema": CLAIMS_SCHEMA,
+        "claims": [
+            {
+                "text": c.text,
+                "line": c.line,
+                "kind": c.kind,
+                "resolved": c.resolved,
+                "source": c.source,
+            }
+            for c in all_claims
+        ],
+    }
 
 
 def check_claims(
-    draft_text: str, facts: Facts, records: Records = None, *, base_dir: Path | None = None
+    draft_text: str,
+    facts: Facts,
+    records: Records = None,
+    *,
+    base_dir: Path | None = None,
+    runs: Collection[str] | None = None,
 ) -> dict[str, Any]:
     """Check numeric, handle, and comparison claims in ``draft_text``."""
-    raise NotImplementedError("check_claims is implemented in M2.T4")
+    return _check_claims_internal(draft_text, facts, records, base_dir=base_dir, runs=runs)

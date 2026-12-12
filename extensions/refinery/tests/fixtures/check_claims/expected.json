@@ -1,0 +1,23 @@
+{
+  "schema": "refinery.claims/1",
+  "claims": [
+    {"text": "2.1x", "line": 3, "kind": "number", "resolved": true, "source": "fact:speedup.n2048"},
+    {"text": "faster", "line": 3, "kind": "comparison", "resolved": true, "source": "fact:speedup.n2048"},
+    {"text": "fact:speedup.n2048", "line": 3, "kind": "handle", "resolved": true, "source": "fact:speedup.n2048"},
+    {"text": "pr:10", "line": 3, "kind": "handle", "resolved": true, "source": "records:pr:10"},
+    {"text": "issue:2", "line": 3, "kind": "handle", "resolved": true, "source": "records:issue:2"},
+    {"text": "15%", "line": 5, "kind": "number", "resolved": true, "source": "fact:memory_reduction_pct"},
+    {"text": "1.2e-6", "line": 5, "kind": "number", "resolved": true, "source": "fact:rel_error.n2048"},
+    {"text": "fig:figures/speedup.svg", "line": 5, "kind": "handle", "resolved": true, "source": "fig:figures/speedup.svg"},
+    {"text": "file:src/solver.py:3", "line": 5, "kind": "handle", "resolved": true, "source": "file:src/solver.py:3"},
+    {"text": "3", "line": 6, "kind": "number", "resolved": true, "source": "records:milestones.M1.tasks_closed"},
+    {"text": "4", "line": 6, "kind": "number", "resolved": true, "source": "records:milestones.M1.tasks_total"},
+    {"text": "adr:0001", "line": 6, "kind": "handle", "resolved": true, "source": "records:adr:ADR-0001"},
+    {"text": "2.3x", "line": 8, "kind": "number", "resolved": false, "source": null},
+    {"text": "improves", "line": 8, "kind": "comparison", "resolved": false, "source": null},
+    {"text": "pr:999", "line": 8, "kind": "handle", "resolved": false, "source": null},
+    {"text": "fact:missing.key", "line": 8, "kind": "handle", "resolved": false, "source": null},
+    {"text": "fig:figures/missing.svg", "line": 8, "kind": "handle", "resolved": false, "source": null},
+    {"text": "run:run-001", "line": 8, "kind": "handle", "resolved": false, "source": null}
+  ]
+}
