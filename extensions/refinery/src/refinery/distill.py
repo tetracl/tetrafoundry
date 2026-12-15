@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import math
+import re
+import socket
+from collections import Counter
 from collections.abc import Collection, Sequence
-from fractions import Fraction
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
 from refinery.claims import (
+    ClaimsInputError,
     FactDirs,
     Facts,
     Records,
@@ -26,10 +31,31 @@ MAX_APPENDIX_POINTS = 3
 _DOC_KEYS = frozenset({"schema", "candidates"})
 _CANDIDATE_KEYS = frozenset({"id", "text", "affects", "changes_decision", "effect_key", "evidence"})
 _DECISION_VALUES = frozenset({"yes", "no", "unclear"})
+_KNOWN_HANDLE_PREFIXES = frozenset({"pr", "issue", "commit", "file", "run", "fact", "fig", "adr"})
+
+_SAFE_FACT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
+_SAFE_RUN_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_SAFE_REL_PATH_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
+_SAFE_FILE_HANDLE_RE = re.compile(r"^(?P<path>[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)(?::\d{1,9})?$")
+_SECRET_RES = (
+    re.compile(r"-----BEGIN\b", re.IGNORECASE),
+    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{10,}"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{10,}"),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{17,}"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bxox[abprs]-[A-Za-z0-9-]+"),
+    re.compile(r"(?:password|secret|token|api_key)\s*=\s*\S+", re.IGNORECASE),
+)
+_HIGH_ENTROPY_TOKEN_RE = re.compile(r"[A-Za-z0-9+/_=-]{20,}")
+_PRIVATE_PATH_RE = re.compile(r"(?:/Users/|/home/|C:\\Users\\|://|@)", re.IGNORECASE)
 
 
 class DistillInputError(ValueError):
     """Raised when a candidates document or routing input is invalid."""
+
+
+def _has_surrogate(text: str) -> bool:
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
 
 
 def _is_number(value: Any) -> bool:
@@ -37,11 +63,98 @@ def _is_number(value: Any) -> bool:
         return False
     if isinstance(value, int):
         return True
-    return isinstance(value, float) and math.isfinite(value)
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, Decimal):
+        return value.is_finite()
+    return False
 
 
-def _to_exact(value: int | float) -> Fraction:
-    return Fraction(value) if isinstance(value, int) else Fraction(str(value))
+def _exact_mag_parts(value: int | float | Decimal) -> tuple[int, int]:
+    """Return canonical exact ``(mantissa, exponent)`` with ``mantissa >= 0`` for ``|value|``."""
+    if isinstance(value, int):
+        mantissa, exp = abs(value), 0
+    else:
+        dec = value if isinstance(value, Decimal) else Decimal(str(value))
+        tup = dec.copy_abs().as_tuple()
+        assert isinstance(tup.exponent, int)
+        mantissa = 0
+        for digit in tup.digits:
+            mantissa = mantissa * 10 + digit
+        exp = tup.exponent
+    if mantissa == 0:
+        return 0, 0
+    while mantissa % 10 == 0:
+        mantissa //= 10
+        exp += 1
+    return mantissa, exp
+
+
+def _cmp_sci(m1: int, e1: int, m2: int, e2: int) -> int:
+    """Compare ``m1 * 10**e1`` against ``m2 * 10**e2`` exactly for ``m1, m2 >= 0``."""
+    if m1 == 0 and m2 == 0:
+        return 0
+    if m1 == 0:
+        return -1
+    if m2 == 0:
+        return 1
+    if e1 == e2:
+        return -1 if m1 < m2 else (1 if m1 > m2 else 0)
+    if e1 > e2:
+        de = e1 - e2
+        if m1.bit_length() - 1 + 3 * de >= m2.bit_length():
+            return 1
+        lhs = m1 * (10**de)
+        return -1 if lhs < m2 else (1 if lhs > m2 else 0)
+    return -_cmp_sci(m2, e2, m1, e1)
+
+
+@functools.total_ordering
+class _DescRatio:
+    """Exact non-negative rational value ordered descending (larger ratio sorts first)."""
+
+    __slots__ = ("num_m", "num_e", "den_m", "den_e")
+
+    def __init__(self, num_m: int, num_e: int, den_m: int = 1, den_e: int = 0) -> None:
+        self.num_m = num_m
+        self.num_e = num_e
+        self.den_m = den_m
+        self.den_e = den_e
+
+    def _cmp_value(self, other: _DescRatio) -> int:
+        return _cmp_sci(
+            self.num_m * other.den_m,
+            self.num_e + other.den_e,
+            other.num_m * self.den_m,
+            other.num_e + self.den_e,
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, _DescRatio):
+            return NotImplemented
+        return self._cmp_value(other) == 0
+
+    def __lt__(self, other: object) -> bool:
+        if not isinstance(other, _DescRatio):
+            return NotImplemented
+        return self._cmp_value(other) > 0
+
+
+_ZERO_RATIO = _DescRatio(0, 0, 1, 0)
+
+
+def _exact_value_key(value: Any) -> tuple[Any, ...]:
+    if isinstance(value, bool):
+        return ("bool", value)
+    if isinstance(value, str):
+        return ("str", value)
+    if _is_number(value):
+        mag_m, mag_e = _exact_mag_parts(value)
+        if mag_m == 0:
+            return ("num", 0, 0, 0)
+        sign = -1 if value < 0 else 1
+        return ("num", sign, mag_m, mag_e)
+    return ("other", value)
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -55,6 +168,108 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _reject_non_finite(token: str) -> Any:
     raise DistillInputError(f"non-finite JSON constant: {token!r}")
+
+
+def _parse_exact_decimal(token: str) -> Decimal:
+    try:
+        val = Decimal(token)
+    except (InvalidOperation, ValueError) as exc:
+        raise DistillInputError(f"invalid JSON number: {token!r}") from exc
+    if not val.is_finite():
+        raise DistillInputError(f"non-finite JSON number: {token!r}")
+    return val
+
+
+def _check_no_surrogates_in_fact_sheet(sheet: Any, *, label: str) -> None:
+    if not isinstance(sheet, dict):
+        return
+    for key in ("schema", "id", "project", "created", "source"):
+        val = sheet.get(key)
+        if isinstance(val, str) and _has_surrogate(val):
+            raise ClaimsInputError(f"{label}.{key}: unpaired Unicode surrogate is not allowed")
+    facts = sheet.get("facts")
+    if isinstance(facts, dict):
+        for k, v in facts.items():
+            if isinstance(k, str) and _has_surrogate(k):
+                raise ClaimsInputError(
+                    f"{label}.facts: unpaired Unicode surrogate in key is not allowed"
+                )
+            if isinstance(v, str) and _has_surrogate(v):
+                raise ClaimsInputError(
+                    f"{label}.facts[{k!r}]: unpaired Unicode surrogate is not allowed"
+                )
+    noise = sheet.get("noise")
+    if isinstance(noise, dict):
+        for k in noise:
+            if isinstance(k, str) and _has_surrogate(k):
+                raise ClaimsInputError(
+                    f"{label}.noise: unpaired Unicode surrogate in key is not allowed"
+                )
+    figures = sheet.get("figures")
+    if isinstance(figures, list):
+        for idx, fig in enumerate(figures):
+            if isinstance(fig, str) and _has_surrogate(fig):
+                raise ClaimsInputError(
+                    f"{label}.figures[{idx}]: unpaired Unicode surrogate is not allowed"
+                )
+
+
+def _normalize_sheet_for_claims(sheet: Any, *, label: str = "fact sheet") -> dict[str, Any]:
+    """Validate a fact sheet allowing exact ``Decimal`` numbers and return a claims-safe view."""
+    if not isinstance(sheet, dict):
+        return validate_fact_sheet(sheet, label=label)
+    _check_no_surrogates_in_fact_sheet(sheet, label=label)
+
+    normalized = dict(sheet)
+    raw_facts = sheet.get("facts")
+    if isinstance(raw_facts, dict):
+        norm_facts: dict[str, Any] = {}
+        for k, v in raw_facts.items():
+            if isinstance(v, Decimal):
+                if not v.is_finite():
+                    raise ClaimsInputError(
+                        f"{label}.facts[{k!r}]: expected finite number, string, or bool"
+                    )
+                norm_facts[k] = 0.0 if v == 0 else (1.0 if v > 0 else -1.0)
+            else:
+                norm_facts[k] = v
+        normalized["facts"] = norm_facts
+
+    raw_noise = sheet.get("noise")
+    if isinstance(raw_noise, dict):
+        norm_noise: dict[str, Any] = {}
+        for k, v in raw_noise.items():
+            if isinstance(v, Decimal):
+                if not v.is_finite():
+                    raise ClaimsInputError(
+                        f"{label}.noise[{k!r}]: expected non-negative finite number or null"
+                    )
+                norm_noise[k] = 0.0 if v == 0 else (1.0 if v > 0 else -1.0)
+            else:
+                norm_noise[k] = v
+        normalized["noise"] = norm_noise
+
+    validate_fact_sheet(normalized, label=label)
+    return normalized
+
+
+def load_fact_sheet_exact(path: Path) -> dict[str, Any]:
+    """Load and validate a ``refinery.facts/1`` JSON document preserving exact decimal digits."""
+    try:
+        raw = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ClaimsInputError(f"cannot read {path.name}: {exc}") from exc
+    try:
+        doc = json.loads(
+            raw,
+            object_pairs_hook=_reject_duplicate_keys,
+            parse_constant=_reject_non_finite,
+            parse_float=_parse_exact_decimal,
+        )
+    except (json.JSONDecodeError, ValueError, RecursionError) as exc:
+        raise ClaimsInputError(f"invalid JSON in {path.name}: {exc}") from exc
+    _normalize_sheet_for_claims(doc, label=path.name)
+    return doc
 
 
 def validate_candidates(doc: Any, *, label: str = "candidates") -> dict[str, Any]:
@@ -89,23 +304,24 @@ def validate_candidates(doc: Any, *, label: str = "candidates") -> dict[str, Any
             raise DistillInputError(f"{prefix}: unknown key(s): {', '.join(c_unknown)}")
 
         cid = cand["id"]
-        if not isinstance(cid, str) or not cid or cid != cid.strip():
+        if not isinstance(cid, str) or not cid or cid != cid.strip() or _has_surrogate(cid):
             raise DistillInputError(
-                f"{prefix}.id: expected a non-empty string without surrounding whitespace"
+                f"{prefix}.id: expected a non-empty UTF-8 string without surrounding whitespace"
             )
         if cid in seen_ids:
             raise DistillInputError(f"{prefix}.id: duplicate candidate id {cid!r}")
         seen_ids.add(cid)
 
         text = cand["text"]
-        if not isinstance(text, str) or not text.strip():
-            raise DistillInputError(f"{prefix}.text: expected a non-empty string")
+        if not isinstance(text, str) or not text.strip() or _has_surrogate(text):
+            raise DistillInputError(f"{prefix}.text: expected a non-empty UTF-8 string")
 
         affects = cand["affects"]
         if not isinstance(affects, list) or any(
-            not isinstance(item, str) or not item.strip() for item in affects
+            not isinstance(item, str) or not item.strip() or _has_surrogate(item)
+            for item in affects
         ):
-            raise DistillInputError(f"{prefix}.affects: expected a list of non-empty strings")
+            raise DistillInputError(f"{prefix}.affects: expected a list of non-empty UTF-8 strings")
 
         changes = cand["changes_decision"]
         if not isinstance(changes, str) or changes not in _DECISION_VALUES:
@@ -118,6 +334,7 @@ def validate_candidates(doc: Any, *, label: str = "candidates") -> dict[str, Any
             not isinstance(effect_key, str)
             or not effect_key
             or any(ch.isspace() for ch in effect_key)
+            or _has_surrogate(effect_key)
         ):
             raise DistillInputError(
                 f"{prefix}.effect_key: expected null or a non-empty key without whitespace"
@@ -125,9 +342,12 @@ def validate_candidates(doc: Any, *, label: str = "candidates") -> dict[str, Any
 
         evidence = cand["evidence"]
         if not isinstance(evidence, list) or any(
-            not isinstance(item, str) or not item.strip() for item in evidence
+            not isinstance(item, str) or not item.strip() or _has_surrogate(item)
+            for item in evidence
         ):
-            raise DistillInputError(f"{prefix}.evidence: expected a list of non-empty strings")
+            raise DistillInputError(
+                f"{prefix}.evidence: expected a list of non-empty UTF-8 strings"
+            )
 
     return doc
 
@@ -149,44 +369,147 @@ def load_candidates(path: Path) -> dict[str, Any]:
     return validate_candidates(doc, label=path.name)
 
 
-def _lookup_effect(
-    effect_key: str,
+def _merge_facts(
     facts: Facts,
-) -> tuple[bool, int | float | None, int | float | None]:
-    """Return ``(found_numeric, value, noise)`` from the first fact sheet containing the key."""
+) -> dict[str, tuple[Any, int | float | Decimal | None]]:
+    """Merge fact sheets and reject conflicting duplicate keys across sheets."""
+    merged: dict[str, tuple[Any, int | float | Decimal | None]] = {}
+    fingerprints: dict[str, tuple[tuple[Any, ...], tuple[Any, ...] | None]] = {}
     for sheet in facts:
-        if effect_key in sheet["facts"]:
-            val = sheet["facts"][effect_key]
-            if _is_number(val):
-                return True, val, sheet["noise"].get(effect_key)
-            return False, None, None
-    return False, None, None
+        noise_map = sheet["noise"]
+        for key, val in sheet["facts"].items():
+            raw_noise = noise_map.get(key)
+            fp = (
+                _exact_value_key(val),
+                None if raw_noise is None else _exact_value_key(raw_noise),
+            )
+            if key in fingerprints:
+                if fingerprints[key] != fp:
+                    raise DistillInputError(
+                        f"conflicting duplicate fact key across fact sheets: {key!r}"
+                    )
+                continue
+            fingerprints[key] = fp
+            merged[key] = (val, raw_noise)
+    return merged
 
 
 def _evaluate_effect(
     effect_key: str | None,
-    facts: Facts,
-) -> tuple[bool, int, Fraction]:
-    """Return ``(passes_main, tier, neg_score)`` for deterministic effect-to-noise ranking."""
+    merged_facts: dict[str, tuple[Any, int | float | Decimal | None]],
+) -> tuple[bool, int, _DescRatio]:
+    """Return ``(passes_main, tier, desc_ratio)`` for deterministic effect-to-noise ranking."""
     if effect_key is None:
-        return True, 4, Fraction(0)
-    found_numeric, raw_val, raw_noise = _lookup_effect(effect_key, facts)
-    if not found_numeric or raw_val is None:
-        return False, 5, Fraction(0)
-    magnitude = abs(_to_exact(raw_val))
-    if magnitude == 0:
-        return False, 5, Fraction(0)
+        return True, 4, _ZERO_RATIO
+    entry = merged_facts.get(effect_key)
+    if entry is None:
+        return False, 5, _ZERO_RATIO
+    raw_val, raw_noise = entry
+    if not _is_number(raw_val):
+        return False, 5, _ZERO_RATIO
+    mag_m, mag_e = _exact_mag_parts(raw_val)
+    if mag_m == 0:
+        return False, 5, _ZERO_RATIO
     if raw_noise is None:
-        return True, 3, -magnitude
-    noise = _to_exact(raw_noise)
-    if noise == 0:
-        return True, 1, -magnitude
-    return magnitude > noise, 2, -(magnitude / noise)
+        return True, 3, _DescRatio(mag_m, mag_e, 1, 0)
+    noise_m, noise_e = _exact_mag_parts(raw_noise)
+    if noise_m == 0:
+        return True, 1, _DescRatio(mag_m, mag_e, 1, 0)
+    passes_main = _cmp_sci(mag_m, mag_e, noise_m, noise_e) > 0
+    return passes_main, 2, _DescRatio(mag_m, mag_e, noise_m, noise_e)
+
+
+def _is_well_formed_handle(handle: str) -> bool:
+    """Guard handle syntax before calling ``claims.resolve_handle``."""
+    if ":" not in handle or "\x00" in handle or _has_surrogate(handle):
+        return False
+    prefix, value = handle.split(":", 1)
+    if not value or prefix not in _KNOWN_HANDLE_PREFIXES:
+        return False
+    if prefix in ("pr", "issue", "adr"):
+        return value.isascii() and value.isdigit() and len(value) <= 9
+    if prefix == "commit":
+        return (
+            value.isascii()
+            and 4 <= len(value) <= 40
+            and all(ch in "0123456789abcdefABCDEF" for ch in value)
+        )
+    if prefix in ("fact", "run"):
+        return not any(ch.isspace() for ch in value)
+    if prefix == "file" and ":" in value:
+        rel, line_part = value.rsplit(":", 1)
+        if line_part.isdigit() and not line_part.isascii():
+            return False
+        if line_part.isascii() and line_part.isdigit():
+            if len(line_part) > 9:
+                return False
+            value = rel
+    return bool(value) and "\\" not in value and not value.startswith(("/", "~"))
+
+
+def _shannon_entropy(token: str) -> float:
+    counts = Counter(token)
+    total = len(token)
+    return -sum((count / total) * math.log2(count / total) for count in counts.values())
+
+
+def _looks_unsafe_text(value: str) -> bool:
+    if _PRIVATE_PATH_RE.search(value) or ".." in value or "\\" in value:
+        return True
+    if any(rx.search(value) for rx in _SECRET_RES):
+        return True
+    lowered = value.lower()
+    host = socket.gethostname().strip().lower()
+    if host and len(host) >= 4 and host in lowered:
+        return True
+    short_host = host.split(".", 1)[0]
+    if short_host and len(short_host) >= 4 and short_host in lowered:
+        return True
+    return any(_shannon_entropy(m.group(0)) > 4.0 for m in _HIGH_ENTROPY_TOKEN_RE.finditer(value))
+
+
+def _sanitize_unresolved_handle(handle: str) -> str:
+    """Redact unsafe evidence handles so drop reasons satisfy design §3.8."""
+    if ":" not in handle:
+        return "<redacted>"
+    prefix, value = handle.split(":", 1)
+    if prefix not in _KNOWN_HANDLE_PREFIXES:
+        return "<redacted>"
+    if not value or _looks_unsafe_text(value):
+        return f"{prefix}:<redacted>"
+    if prefix in ("pr", "issue", "adr"):
+        if value.isascii() and value.isdigit() and len(value) <= 9:
+            return handle
+        return f"{prefix}:<redacted>"
+    if prefix == "commit":
+        if (
+            value.isascii()
+            and 4 <= len(value) <= 40
+            and all(ch in "0123456789abcdefABCDEF" for ch in value)
+        ):
+            return handle
+        return f"{prefix}:<redacted>"
+    if prefix == "fact":
+        if _SAFE_FACT_RE.fullmatch(value) and "//" not in value:
+            return handle
+        return f"{prefix}:<redacted>"
+    if prefix == "run":
+        if _SAFE_RUN_RE.fullmatch(value):
+            return handle
+        return f"{prefix}:<redacted>"
+    if prefix == "fig":
+        if _SAFE_REL_PATH_RE.fullmatch(value) and ".." not in value.split("/"):
+            return handle
+        return f"{prefix}:<redacted>"
+    m = _SAFE_FILE_HANDLE_RE.fullmatch(value)
+    if m is not None and ".." not in m.group("path").split("/"):
+        return handle
+    return f"{prefix}:<redacted>"
 
 
 def _unresolved_handles(
     evidence: Sequence[str],
-    facts: Facts,
+    claims_facts: Facts,
     records: Records,
     *,
     base_dir: Path | None,
@@ -194,12 +517,23 @@ def _unresolved_handles(
     fact_dirs: FactDirs,
 ) -> list[str]:
     cited_commit = next((h for h in evidence if h.startswith("commit:")), None)
+    cited_commit_valid_syntax = cited_commit is not None and _is_well_formed_handle(cited_commit)
     unresolved: list[str] = []
     for handle in evidence:
+        if not _is_well_formed_handle(handle):
+            unresolved.append(_sanitize_unresolved_handle(handle))
+            continue
+        if (
+            handle.startswith("file:")
+            and cited_commit is not None
+            and not cited_commit_valid_syntax
+        ):
+            unresolved.append(_sanitize_unresolved_handle(handle))
+            continue
         commit_arg = cited_commit if handle.startswith("file:") else None
         resolved = resolve_handle(
             handle,
-            facts,
+            claims_facts,
             records,
             base_dir=base_dir,
             runs=runs,
@@ -207,7 +541,7 @@ def _unresolved_handles(
             cited_commit=commit_arg,
         )
         if resolved is None:
-            unresolved.append(handle)
+            unresolved.append(_sanitize_unresolved_handle(handle))
     return unresolved
 
 
@@ -222,12 +556,13 @@ def distill_candidates(
 ) -> dict[str, Any]:
     """Route candidate points into ``main``, ``appendix``, and ``dropped`` lists."""
     validated_doc = validate_candidates(candidates_doc)
-    validated_facts = [validate_fact_sheet(sheet) for sheet in facts]
+    claims_facts = [_normalize_sheet_for_claims(sheet) for sheet in facts]
     validated_records = validate_records(records) if records is not None else None
-    validated_fact_dirs = [(validate_fact_sheet(sheet), fdir) for sheet, fdir in fact_dirs]
+    claims_fact_dirs = [(_normalize_sheet_for_claims(sheet), fdir) for sheet, fdir in fact_dirs]
+    merged_facts = _merge_facts(facts)
 
-    main_pool: list[tuple[tuple[int, Fraction, str], str]] = []
-    appendix_pool: list[tuple[tuple[int, Fraction, str], str]] = []
+    main_pool: list[tuple[tuple[int, _DescRatio, str], str]] = []
+    appendix_pool: list[tuple[tuple[int, _DescRatio, str], str]] = []
     dropped_reasons: dict[str, str] = {}
 
     for cand in validated_doc["candidates"]:
@@ -237,11 +572,11 @@ def distill_candidates(
 
         unresolved = _unresolved_handles(
             evidence,
-            validated_facts,
+            claims_facts,
             validated_records,
             base_dir=base_dir,
             runs=runs,
-            fact_dirs=validated_fact_dirs,
+            fact_dirs=claims_fact_dirs,
         )
         direct_reasons: list[str] = []
         if not affects:
@@ -255,8 +590,8 @@ def distill_candidates(
             dropped_reasons[cid] = "; ".join(direct_reasons)
             continue
 
-        passes_main, tier, neg_score = _evaluate_effect(cand["effect_key"], validated_facts)
-        rank_key = (tier, neg_score, cid)
+        passes_main, tier, desc_ratio = _evaluate_effect(cand["effect_key"], merged_facts)
+        rank_key = (tier, desc_ratio, cid)
         if cand["changes_decision"] == "yes" and passes_main:
             main_pool.append((rank_key, cid))
         else:

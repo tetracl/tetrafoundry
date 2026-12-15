@@ -4,20 +4,23 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
-from refinery.claims import ClaimsToolError
+from refinery.claims import ClaimsInputError, ClaimsToolError
 from refinery.distill import (
     DistillInputError,
     distill_candidates,
     load_candidates,
+    load_fact_sheet_exact,
     validate_candidates,
 )
 
-from tests._helpers import tf_refinery_bin
+from tests._helpers import run_git, tf_refinery_bin
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "distill"
 
@@ -169,6 +172,39 @@ def test_distill_ranking_tiers_boundary_and_order_invariance() -> None:
     ]
     r45 = distill_candidates({"schema": "refinery.candidates/1", "candidates": tier45}, [sheet])
     assert r45["main"] == [] and r45["appendix"] == ["m-none", "a-zero", "z-missing"]
+
+    # Isolated strict boundary: effect == noise (positive and negative) must NOT enter main.
+    eq_sheet = _fact_sheet({"pos": 0.5, "neg": -0.5}, {"pos": 0.5, "neg": 0.5})
+    eq_doc = {
+        "schema": "refinery.candidates/1",
+        "candidates": [
+            _cand("eq-pos", effect_key="pos", evidence=["fact:pos"]),
+            _cand("eq-neg", effect_key="neg", evidence=["fact:neg"]),
+        ],
+    }
+    eq_res = distill_candidates(eq_doc, [eq_sheet])
+    assert eq_res["main"] == [] and eq_res["appendix"] == ["eq-neg", "eq-pos"]
+
+    # Isolated null and omitted noise: any |v| > 0 enters main; zero stays in appendix.
+    unmeasured_sheet = _fact_sheet(
+        {"null_nz": -0.25, "omit_nz": 0.25, "null_z": 0.0, "omit_z": 0.0},
+        {"null_nz": None, "null_z": None},
+    )
+    unmeasured_res = distill_candidates(
+        {
+            "schema": "refinery.candidates/1",
+            "candidates": [
+                _cand("c-null-nz", effect_key="null_nz", evidence=["fact:null_nz"]),
+                _cand("c-omit-nz", effect_key="omit_nz", evidence=["fact:omit_nz"]),
+                _cand("c-null-z", effect_key="null_z", evidence=["fact:null_z"]),
+                _cand("c-omit-z", effect_key="omit_z", evidence=["fact:omit_z"]),
+            ],
+        },
+        [unmeasured_sheet],
+    )
+    assert unmeasured_res["main"] == ["c-null-nz", "c-omit-nz"]
+    assert unmeasured_res["appendix"] == ["c-null-z", "c-omit-z"]
+
     assert distill_candidates({"schema": "refinery.candidates/1", "candidates": []}, [sheet]) == {
         "schema": "refinery.routing/1",
         "main": [],
@@ -179,32 +215,35 @@ def test_distill_ranking_tiers_boundary_and_order_invariance() -> None:
 
 
 def test_distill_evidence_handles_records_git_and_multi_facts(tmp_path: Path) -> None:
-    """Resolves all handle kinds, multi-facts precedence, and combined drop reasons."""
+    """Resolves all handle kinds, duplicate-fact conflict checks, and safe drop reasons."""
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "src.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
-    for git_args in (
-        ["init", "-q"],
-        ["config", "user.email", "test@example.com"],
-        ["config", "user.name", "Test"],
-        ["add", "src.py"],
-        ["commit", "-q", "-m", "init"],
-    ):
-        subprocess.run(["git", "-C", str(repo), *git_args], check=True)
-    sha = subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "--short=8", "HEAD"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
+    run_git(repo, "init", "-q")
+    run_git(repo, "config", "user.email", "test@example.com")
+    run_git(repo, "config", "user.name", "Test")
+    run_git(repo, "add", "src.py")
+    run_git(
+        repo,
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "commit",
+        "-q",
+        "-m",
+        "init",
+    )
+    sha = run_git(repo, "rev-parse", "--short=8", "HEAD").stdout.strip()
     (repo / "untracked.py").write_text("z = 3\n", encoding="utf-8")
 
     fdir = tmp_path / "facts_dir"
     (fdir / "figs").mkdir(parents=True)
     (fdir / "figs" / "plot.svg").write_text("<svg/>", encoding="utf-8")
 
-    s1 = _fact_sheet({"dup": 0.1, "anchor": 1.0}, {"dup": 0.5}, figures=["figs/plot.svg"])
-    s2 = _fact_sheet({"dup": 10.0, "extra": 3.0}, {"dup": 0.1, "extra": 0.5})
+    # Identical duplicate key ("shared": 1 vs 1.0, null vs omitted noise) is allowed & order-free.
+    s1 = _fact_sheet({"shared": 1, "anchor": 1.0}, {"shared": None}, figures=["figs/plot.svg"])
+    s2 = _fact_sheet({"shared": Decimal("1.0"), "extra": 3.0}, {"extra": 0.5})
     records = {
         "schema": "refinery.records/1",
         "project": "example",
@@ -213,6 +252,7 @@ def test_distill_evidence_handles_records_git_and_multi_facts(tmp_path: Path) ->
         "explorations": [],
         "decisions": [{"issue": 10, "adr": "ADR-0001"}],
     }
+    host = socket.gethostname().strip()
     cands = [
         _cand(
             "ok-all",
@@ -227,26 +267,57 @@ def test_distill_evidence_handles_records_git_and_multi_facts(tmp_path: Path) ->
                 "run:run-1",
             ],
         ),
-        _cand("dup-first-wins", effect_key="dup", evidence=["fact:dup"]),
+        _cand("shared-ok", effect_key="shared", evidence=["fact:shared"]),
         _cand("untracked", effect_key=None, evidence=["file:untracked.py", f"commit:{sha}"]),
         _cand("both-bad", affects=[], evidence=[]),
         _cand("multi-unres", affects=[], evidence=["pr:999", "fact:nope", "pr:999"]),
+        _cand("bad-digits", evidence=["pr:²", "issue:²", "file:src.py:²"]),
+        _cand(
+            "unsafe-reasons",
+            evidence=[
+                "file:/home/example/private.txt",
+                "file:/Users/example/secret.md",
+                "token=EXAMPLE",
+                "fact:ghp_1234567890abcdefghij",
+                "fact:aK9xP2mQ7vL4nR8wZ1cB5tY",
+                f"fact:{host}" if len(host) >= 4 else "fact:token=secret123",
+            ],
+        ),
     ]
+    doc = {"schema": "refinery.candidates/1", "candidates": cands}
     res = distill_candidates(
-        {"schema": "refinery.candidates/1", "candidates": cands},
-        [s1, s2],
-        records,
-        base_dir=repo,
-        runs={"run-1"},
-        fact_dirs=[(s1, fdir)],
+        doc, [s1, s2], records, base_dir=repo, runs={"run-1"}, fact_dirs=[(s1, fdir)]
     )
-    assert res["main"] == ["ok-all"] and res["appendix"] == ["dup-first-wins"]
-    assert res["dropped"] == ["both-bad", "multi-unres", "untracked"]
+    res_rev = distill_candidates(
+        doc, [s2, s1], records, base_dir=repo, runs={"run-1"}, fact_dirs=[(s1, fdir)]
+    )
+    assert res == res_rev
+    assert res["main"] == ["ok-all", "shared-ok"] and res["appendix"] == []
+    assert res["dropped"] == [
+        "bad-digits",
+        "both-bad",
+        "multi-unres",
+        "unsafe-reasons",
+        "untracked",
+    ]
     assert res["reasons"] == {
+        "bad-digits": "unresolved evidence: file:<redacted>, issue:<redacted>, pr:<redacted>",
         "both-bad": "empty affects; no evidence",
         "multi-unres": "empty affects; unresolved evidence: fact:nope, pr:999",
+        "unsafe-reasons": "unresolved evidence: <redacted>, fact:<redacted>, file:<redacted>",
         "untracked": "unresolved evidence: file:untracked.py",
     }
+
+    # Conflicting duplicate keys across fact sheets (value, noise, null-vs-0, or type) raise.
+    conflict_pairs = [
+        (_fact_sheet({"k": 1.0}, {"k": 0.1}), _fact_sheet({"k": 2.0}, {"k": 0.1})),
+        (_fact_sheet({"k": 1.0}, {"k": 0.1}), _fact_sheet({"k": 1.0}, {"k": 0.2})),
+        (_fact_sheet({"k": 1.0}, {"k": 0}), _fact_sheet({"k": 1.0}, {"k": None})),
+        (_fact_sheet({"k": 1}, {}), _fact_sheet({"k": True}, {})),
+    ]
+    for a, b in conflict_pairs:
+        with pytest.raises(DistillInputError, match="conflicting duplicate fact key"):
+            distill_candidates({"schema": "refinery.candidates/1", "candidates": []}, [a, b])
 
 
 def test_load_and_validate_candidates_errors(tmp_path: Path) -> None:
@@ -279,6 +350,8 @@ def test_load_and_validate_candidates_errors(tmp_path: Path) -> None:
         _wrap([{**c1, "effect_key": ""}]),
         _wrap([{**c1, "effect_key": "a b"}]),
         _wrap([{**c1, "evidence": ["  "]}]),
+        _wrap([{**c1, "evidence": ["file:\ud800"]}]),
+        _wrap([{**c1, "id": "bad\ud800"}]),
     ]
     for bad in bad_docs:
         with pytest.raises(DistillInputError):
@@ -294,6 +367,16 @@ def test_load_and_validate_candidates_errors(tmp_path: Path) -> None:
             load_candidates(p)
     with pytest.raises(DistillInputError):
         load_candidates(tmp_path / "missing.json")
+
+    bad_fact = tmp_path / "bad_fact.json"
+    bad_fact.write_text(
+        '{"schema":"refinery.facts/1","id":"x","project":"example",'
+        '"created":"2026-12-10T00:00:00Z","source":"s","facts":{"a":-1e-500},'
+        '"noise":{"a":-1e-500},"figures":[]}',
+        encoding="utf-8",
+    )
+    with pytest.raises(ClaimsInputError):
+        load_fact_sheet_exact(bad_fact)
 
 
 def test_distill_cli_records_multiple_facts_and_exit_codes(
@@ -349,6 +432,65 @@ def test_distill_cli_records_multiple_facts_and_exit_codes(
         text=True,
     )
     assert bad.returncode == 2 and "tf-refinery distill:" in bad.stderr
+
+    # Exact JSON decimal precision: 1.0000000000000001 > 1 routes to main end-to-end.
+    prec_facts = tmp_path / "prec_facts.json"
+    prec_facts.write_text(
+        '{"schema":"refinery.facts/1","id":"p","project":"example",'
+        '"created":"2026-12-10T07:00:00Z","source":"bench",'
+        '"facts":{"tiny_delta":1.0000000000000001},"noise":{"tiny_delta":1},"figures":[]}',
+        encoding="utf-8",
+    )
+    prec_cands = tmp_path / "prec_cands.json"
+    prec_cands.write_text(
+        json.dumps(
+            {
+                "schema": "refinery.candidates/1",
+                "candidates": [
+                    _cand("c-prec", effect_key="tiny_delta", evidence=["fact:tiny_delta"]),
+                    _cand("c-super", effect_key=None, evidence=["pr:²"]),
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    prec_proc = subprocess.run(
+        [bin_path, "distill", str(prec_cands), "--facts", str(prec_facts), "--records", str(recs)],
+        capture_output=True,
+        text=True,
+    )
+    assert prec_proc.returncode == 0 and prec_proc.stderr == "", prec_proc.stderr
+    assert json.loads(prec_proc.stdout) == {
+        "schema": "refinery.routing/1",
+        "main": ["c-prec"],
+        "appendix": [],
+        "dropped": ["c-super"],
+        "reasons": {"c-super": "unresolved evidence: pr:<redacted>"},
+    }
+
+    # Unpaired JSON surrogate in evidence exits 2 cleanly (no uncaught UnicodeEncodeError).
+    surr_cands = tmp_path / "surr_cands.json"
+    surr_cands.write_text(
+        '{"schema":"refinery.candidates/1","candidates":[{"id":"s","text":"t","affects":["a"],'
+        '"changes_decision":"yes","effect_key":null,"evidence":["file:\\ud800"]}]}',
+        encoding="utf-8",
+    )
+    surr_proc = subprocess.run(
+        [bin_path, "distill", str(surr_cands), "--facts", str(f1)],
+        capture_output=True,
+        text=True,
+    )
+    assert surr_proc.returncode == 2 and "tf-refinery distill:" in surr_proc.stderr
+
+    # Conflicting duplicate fact key across --facts exits 2.
+    f_conflict = tmp_path / "f_conflict.json"
+    f_conflict.write_text(json.dumps(_fact_sheet({"a": 9.0}, {"a": 0.5})), encoding="utf-8")
+    conf_proc = subprocess.run(
+        [bin_path, "distill", str(cands), "--facts", str(f1), "--facts", str(f_conflict)],
+        capture_output=True,
+        text=True,
+    )
+    assert conf_proc.returncode == 2 and "conflicting duplicate fact key" in conf_proc.stderr
 
     commit_cands = tmp_path / "commit_cands.json"
     commit_cands.write_text(

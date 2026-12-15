@@ -17,7 +17,12 @@ from refinery.claims import (
     load_records,
 )
 from refinery.collect import CollectorError, CollectorInputError, collect_github
-from refinery.distill import DistillInputError, distill_candidates, load_candidates
+from refinery.distill import (
+    DistillInputError,
+    distill_candidates,
+    load_candidates,
+    load_fact_sheet_exact,
+)
 from refinery.registry import RegistryError, load_projects
 from refinery.summary import parse_summary
 from refinery.vault import (
@@ -189,7 +194,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         candidates_path = Path(args.candidates)
         try:
             candidates_doc = load_candidates(candidates_path)
-            fact_pairs = [(load_fact_sheet(Path(p)), Path(p).resolve().parent) for p in args.facts]
+            fact_pairs = [
+                (load_fact_sheet_exact(Path(p)), Path(p).resolve().parent) for p in args.facts
+            ]
             records = load_records(Path(args.records)) if args.records is not None else None
             result = distill_candidates(
                 candidates_doc,
@@ -198,7 +205,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 base_dir=candidates_path.resolve().parent,
                 fact_dirs=fact_pairs,
             )
-        except (DistillInputError, ClaimsInputError, OSError, UnicodeDecodeError) as exc:
+        except (DistillInputError, ClaimsInputError, OSError, UnicodeError) as exc:
             print(f"tf-refinery distill: {exc}", file=sys.stderr)
             return 2
         except ClaimsToolError as exc:
