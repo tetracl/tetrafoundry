@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 import subprocess
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
+import refinery.distill as distill_mod
 from refinery.claims import ClaimsInputError, ClaimsToolError
 from refinery.distill import (
     DistillInputError,
@@ -234,7 +234,21 @@ def test_distill_evidence_handles_records_git_and_multi_facts(tmp_path: Path) ->
         "-m",
         "init",
     )
-    sha = run_git(repo, "rev-parse", "--short=8", "HEAD").stdout.strip()
+    sha1 = run_git(repo, "rev-parse", "--short=8", "HEAD").stdout.strip()
+    (repo / "only_c2.py").write_text("k = 9\n", encoding="utf-8")
+    run_git(repo, "add", "only_c2.py")
+    run_git(
+        repo,
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "commit",
+        "-q",
+        "-m",
+        "second",
+    )
+    sha2 = run_git(repo, "rev-parse", "--short=8", "HEAD").stdout.strip()
     (repo / "untracked.py").write_text("z = 3\n", encoding="utf-8")
 
     fdir = tmp_path / "facts_dir"
@@ -252,7 +266,6 @@ def test_distill_evidence_handles_records_git_and_multi_facts(tmp_path: Path) ->
         "explorations": [],
         "decisions": [{"issue": 10, "adr": "ADR-0001"}],
     }
-    host = socket.gethostname().strip()
     cands = [
         _cand(
             "ok-all",
@@ -262,16 +275,26 @@ def test_distill_evidence_handles_records_git_and_multi_facts(tmp_path: Path) ->
                 "issue:44",
                 "adr:0001",
                 "fig:figs/plot.svg",
-                f"commit:{sha}",
+                f"commit:{sha1}",
                 "file:src.py:2",
                 "run:run-1",
             ],
         ),
+        _cand(
+            "multi-commit-a",
+            effect_key=None,
+            evidence=[f"commit:{sha1}", f"commit:{sha2}", "file:only_c2.py"],
+        ),
+        _cand(
+            "multi-commit-b",
+            effect_key=None,
+            evidence=[f"commit:{sha2}", f"commit:{sha1}", "file:only_c2.py"],
+        ),
         _cand("shared-ok", effect_key="shared", evidence=["fact:shared"]),
-        _cand("untracked", effect_key=None, evidence=["file:untracked.py", f"commit:{sha}"]),
+        _cand("untracked", effect_key=None, evidence=["file:untracked.py", f"commit:{sha1}"]),
         _cand("both-bad", affects=[], evidence=[]),
         _cand("multi-unres", affects=[], evidence=["pr:999", "fact:nope", "pr:999"]),
-        _cand("bad-digits", evidence=["pr:²", "issue:²", "file:src.py:²"]),
+        _cand("bad-digits", evidence=["pr:²", "issue:²", "file:src.py:²", "file:src.py:١\n"]),
         _cand(
             "unsafe-reasons",
             evidence=[
@@ -279,8 +302,10 @@ def test_distill_evidence_handles_records_git_and_multi_facts(tmp_path: Path) ->
                 "file:/Users/example/secret.md",
                 "token=EXAMPLE",
                 "fact:ghp_1234567890abcdefghij",
+                f"fact:metric_ghp_{'a' * 36}",
+                f"fact:prefix_sk-{'a' * 20}",
+                "fact:prefix_AKIAIOSFODNN7EXAMPLE",
                 "fact:aK9xP2mQ7vL4nR8wZ1cB5tY",
-                f"fact:{host}" if len(host) >= 4 else "fact:token=secret123",
             ],
         ),
     ]
@@ -292,7 +317,8 @@ def test_distill_evidence_handles_records_git_and_multi_facts(tmp_path: Path) ->
         doc, [s2, s1], records, base_dir=repo, runs={"run-1"}, fact_dirs=[(s1, fdir)]
     )
     assert res == res_rev
-    assert res["main"] == ["ok-all", "shared-ok"] and res["appendix"] == []
+    assert res["main"] == ["ok-all", "shared-ok", "multi-commit-a", "multi-commit-b"]
+    assert res["appendix"] == []
     assert res["dropped"] == [
         "bad-digits",
         "both-bad",
@@ -352,21 +378,32 @@ def test_load_and_validate_candidates_errors(tmp_path: Path) -> None:
         _wrap([{**c1, "evidence": ["  "]}]),
         _wrap([{**c1, "evidence": ["file:\ud800"]}]),
         _wrap([{**c1, "id": "bad\ud800"}]),
+        _wrap([{**c1, "id": "/home/example/secret"}]),
+        _wrap([{**c1, "id": "token=SECRET"}]),
+        _wrap([{**c1, "id": f"id_ghp_{'a' * 20}"}]),
     ]
     for bad in bad_docs:
-        with pytest.raises(DistillInputError):
+        with pytest.raises(DistillInputError) as exc_info:
             validate_candidates(bad)
+        assert "/home/example/secret" not in str(exc_info.value)
+        assert "token=SECRET" not in str(exc_info.value)
 
-    for name, raw in (
-        ("dup.json", '{"schema":"refinery.candidates/1","schema":"x","candidates":[]}'),
-        ("nan.json", '{"schema":"refinery.candidates/1","candidates":NaN}'),
-    ):
-        p = tmp_path / name
-        p.write_text(raw, encoding="utf-8")
-        with pytest.raises(DistillInputError):
-            load_candidates(p)
-    with pytest.raises(DistillInputError):
+    dup_cand = tmp_path / "dup.json"
+    dup_cand.write_text(
+        '{"schema":"refinery.candidates/1","schema":"refinery.candidates/1","candidates":[]}',
+        encoding="utf-8",
+    )
+    with pytest.raises(DistillInputError, match="duplicate JSON key"):
+        load_candidates(dup_cand)
+
+    nan_cand = tmp_path / "nan.json"
+    nan_cand.write_text('{"schema":"refinery.candidates/1","candidates":[NaN]}', encoding="utf-8")
+    with pytest.raises(DistillInputError, match="non-finite JSON constant"):
+        load_candidates(nan_cand)
+
+    with pytest.raises(DistillInputError) as missing_exc:
         load_candidates(tmp_path / "missing.json")
+    assert str(tmp_path) not in str(missing_exc.value)
 
     bad_fact = tmp_path / "bad_fact.json"
     bad_fact.write_text(
@@ -377,6 +414,40 @@ def test_load_and_validate_candidates_errors(tmp_path: Path) -> None:
     )
     with pytest.raises(ClaimsInputError):
         load_fact_sheet_exact(bad_fact)
+
+    nan_fact = tmp_path / "nan_fact.json"
+    nan_fact.write_text(
+        '{"schema":"refinery.facts/1","id":"x","project":"example",'
+        '"created":"2026-12-10T00:00:00Z","source":"s","facts":{"a":NaN},"noise":{},"figures":[]}',
+        encoding="utf-8",
+    )
+    with pytest.raises(ClaimsInputError, match="non-finite JSON constant"):
+        load_fact_sheet_exact(nan_fact)
+
+
+def test_distill_hostname_invariance_and_handle_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Routing is independent of machine hostname and caches repeated handle lookups."""
+    cands_doc = json.loads((FIXTURES_DIR / "candidates.json").read_text(encoding="utf-8"))
+    facts_doc = load_fact_sheet_exact(FIXTURES_DIR / "facts.json")
+    expected = json.loads((FIXTURES_DIR / "expected.json").read_text(encoding="utf-8"))
+
+    for fake_host in ("laptop", "nonexistent", "existent", "xyz"):
+        monkeypatch.setattr("socket.gethostname", lambda h=fake_host: h)
+        assert distill_candidates(cands_doc, [facts_doc]) == expected
+
+    # Twenty candidates sharing one evidence handle invoke claims.resolve_handle only once.
+    calls = 0
+    real_resolve = distill_mod.resolve_handle
+
+    def _counting_resolve(*args: Any, **kwargs: Any) -> str | None:
+        nonlocal calls
+        calls += 1
+        return real_resolve(*args, **kwargs)
+
+    monkeypatch.setattr(distill_mod, "resolve_handle", _counting_resolve)
+    many = {"schema": "refinery.candidates/1", "candidates": [_cand(f"c-{i}") for i in range(20)]}
+    distill_candidates(many, [_fact_sheet({"anchor": 1.0})])
+    assert calls == 1
 
 
 def test_distill_cli_records_multiple_facts_and_exit_codes(
@@ -426,12 +497,14 @@ def test_distill_cli_records_multiple_facts_and_exit_codes(
         "reasons": {},
     }
 
-    bad = subprocess.run(
-        [bin_path, "distill", str(tmp_path / "nope.json"), "--facts", str(f1)],
-        capture_output=True,
-        text=True,
-    )
-    assert bad.returncode == 2 and "tf-refinery distill:" in bad.stderr
+    for bad_args in (
+        [str(tmp_path / "nope.json"), "--facts", str(f1)],
+        [str(cands), "--facts", str(tmp_path / "missing_facts.json")],
+        [str(cands), "--facts", str(f1), "--records", str(tmp_path / "missing_records.json")],
+    ):
+        bad = subprocess.run([bin_path, "distill", *bad_args], capture_output=True, text=True)
+        assert bad.returncode == 2 and "tf-refinery distill:" in bad.stderr
+        assert str(tmp_path) not in bad.stderr
 
     # Exact JSON decimal precision: 1.0000000000000001 > 1 routes to main end-to-end.
     prec_facts = tmp_path / "prec_facts.json"

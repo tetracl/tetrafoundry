@@ -6,7 +6,6 @@ import functools
 import json
 import math
 import re
-import socket
 from collections import Counter
 from collections.abc import Collection, Sequence
 from decimal import Decimal, InvalidOperation
@@ -33,17 +32,20 @@ _CANDIDATE_KEYS = frozenset({"id", "text", "affects", "changes_decision", "effec
 _DECISION_VALUES = frozenset({"yes", "no", "unclear"})
 _KNOWN_HANDLE_PREFIXES = frozenset({"pr", "issue", "commit", "file", "run", "fact", "fig", "adr"})
 
-_SAFE_FACT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
-_SAFE_RUN_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
-_SAFE_REL_PATH_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
-_SAFE_FILE_HANDLE_RE = re.compile(r"^(?P<path>[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)(?::\d{1,9})?$")
+_SAFE_CANDIDATE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
+_SAFE_FACT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\Z")
+_SAFE_RUN_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}\Z")
+_SAFE_REL_PATH_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*\Z")
+_SAFE_FILE_HANDLE_RE = re.compile(
+    r"^(?P<path>[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)(?::[0-9]{1,9})?\Z"
+)
 _SECRET_RES = (
     re.compile(r"-----BEGIN\b", re.IGNORECASE),
-    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{10,}"),
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{10,}"),
-    re.compile(r"\bsk-[A-Za-z0-9_-]{17,}"),
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    re.compile(r"\bxox[abprs]-[A-Za-z0-9-]+"),
+    re.compile(r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{10,}"),
+    re.compile(r"github_pat_[A-Za-z0-9_]{10,}"),
+    re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{17,}"),
+    re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]+"),
     re.compile(r"(?:password|secret|token|api_key)\s*=\s*\S+", re.IGNORECASE),
 )
 _HIGH_ENTROPY_TOKEN_RE = re.compile(r"[A-Za-z0-9+/_=-]{20,}")
@@ -54,8 +56,20 @@ class DistillInputError(ValueError):
     """Raised when a candidates document or routing input is invalid."""
 
 
+def _safe_os_error(exc: OSError) -> str:
+    return exc.strerror or type(exc).__name__
+
+
+def _safe_label(path: Path) -> str:
+    return path.name or "input"
+
+
 def _has_surrogate(text: str) -> bool:
     return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+
+
+def _has_control_or_space(text: str) -> bool:
+    return any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text)
 
 
 def _is_number(value: Any) -> bool:
@@ -180,6 +194,25 @@ def _parse_exact_decimal(token: str) -> Decimal:
     return val
 
 
+def _shannon_entropy(token: str) -> float:
+    counts = Counter(token)
+    total = len(token)
+    return -sum((count / total) * math.log2(count / total) for count in counts.values())
+
+
+def _looks_unsafe_text(value: str) -> bool:
+    if (
+        _PRIVATE_PATH_RE.search(value)
+        or ".." in value
+        or "\\" in value
+        or _has_control_or_space(value)
+    ):
+        return True
+    if any(rx.search(value) for rx in _SECRET_RES):
+        return True
+    return any(_shannon_entropy(m.group(0)) > 4.0 for m in _HIGH_ENTROPY_TOKEN_RE.finditer(value))
+
+
 def _check_no_surrogates_in_fact_sheet(sheet: Any, *, label: str) -> None:
     if not isinstance(sheet, dict):
         return
@@ -255,10 +288,13 @@ def _normalize_sheet_for_claims(sheet: Any, *, label: str = "fact sheet") -> dic
 
 def load_fact_sheet_exact(path: Path) -> dict[str, Any]:
     """Load and validate a ``refinery.facts/1`` JSON document preserving exact decimal digits."""
+    label = _safe_label(path)
     try:
         raw = path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ClaimsInputError(f"cannot read {path.name}: {exc}") from exc
+    except OSError as exc:
+        raise ClaimsInputError(f"cannot read {label}: {_safe_os_error(exc)}") from exc
+    except UnicodeDecodeError as exc:
+        raise ClaimsInputError(f"cannot read {label}: invalid UTF-8 ({exc.reason})") from exc
     try:
         doc = json.loads(
             raw,
@@ -267,9 +303,29 @@ def load_fact_sheet_exact(path: Path) -> dict[str, Any]:
             parse_float=_parse_exact_decimal,
         )
     except (json.JSONDecodeError, ValueError, RecursionError) as exc:
-        raise ClaimsInputError(f"invalid JSON in {path.name}: {exc}") from exc
-    _normalize_sheet_for_claims(doc, label=path.name)
+        raise ClaimsInputError(f"invalid JSON in {label}: {exc}") from exc
+    _normalize_sheet_for_claims(doc, label=label)
     return doc
+
+
+def load_records_safe(path: Path) -> dict[str, Any]:
+    """Load and validate ``refinery.records/1`` without exposing absolute paths on I/O errors."""
+    label = _safe_label(path)
+    try:
+        raw = path.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        raise ClaimsInputError(f"cannot read {label}: {_safe_os_error(exc)}") from exc
+    except UnicodeDecodeError as exc:
+        raise ClaimsInputError(f"cannot read {label}: invalid UTF-8 ({exc.reason})") from exc
+    try:
+        doc = json.loads(
+            raw,
+            object_pairs_hook=_reject_duplicate_keys,
+            parse_constant=_reject_non_finite,
+        )
+    except (json.JSONDecodeError, ValueError, RecursionError) as exc:
+        raise ClaimsInputError(f"invalid JSON in {label}: {exc}") from exc
+    return validate_records(doc, label=label)
 
 
 def validate_candidates(doc: Any, *, label: str = "candidates") -> dict[str, Any]:
@@ -304,9 +360,14 @@ def validate_candidates(doc: Any, *, label: str = "candidates") -> dict[str, Any
             raise DistillInputError(f"{prefix}: unknown key(s): {', '.join(c_unknown)}")
 
         cid = cand["id"]
-        if not isinstance(cid, str) or not cid or cid != cid.strip() or _has_surrogate(cid):
+        if (
+            not isinstance(cid, str)
+            or not _SAFE_CANDIDATE_ID_RE.fullmatch(cid)
+            or _looks_unsafe_text(cid)
+        ):
             raise DistillInputError(
-                f"{prefix}.id: expected a non-empty UTF-8 string without surrounding whitespace"
+                f"{prefix}.id: expected a safe identifier matching "
+                "[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"
             )
         if cid in seen_ids:
             raise DistillInputError(f"{prefix}.id: duplicate candidate id {cid!r}")
@@ -354,10 +415,13 @@ def validate_candidates(doc: Any, *, label: str = "candidates") -> dict[str, Any
 
 def load_candidates(path: Path) -> dict[str, Any]:
     """Load and validate a ``refinery.candidates/1`` JSON document."""
+    label = _safe_label(path)
     try:
         raw = path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise DistillInputError(f"cannot read {path.name}: {exc}") from exc
+    except OSError as exc:
+        raise DistillInputError(f"cannot read {label}: {_safe_os_error(exc)}") from exc
+    except UnicodeDecodeError as exc:
+        raise DistillInputError(f"cannot read {label}: invalid UTF-8 ({exc.reason})") from exc
     try:
         doc = json.loads(
             raw,
@@ -365,8 +429,8 @@ def load_candidates(path: Path) -> dict[str, Any]:
             parse_constant=_reject_non_finite,
         )
     except (json.JSONDecodeError, ValueError, RecursionError) as exc:
-        raise DistillInputError(f"invalid JSON in {path.name}: {exc}") from exc
-    return validate_candidates(doc, label=path.name)
+        raise DistillInputError(f"invalid JSON in {label}: {exc}") from exc
+    return validate_candidates(doc, label=label)
 
 
 def _merge_facts(
@@ -421,7 +485,7 @@ def _evaluate_effect(
 
 def _is_well_formed_handle(handle: str) -> bool:
     """Guard handle syntax before calling ``claims.resolve_handle``."""
-    if ":" not in handle or "\x00" in handle or _has_surrogate(handle):
+    if ":" not in handle or _has_surrogate(handle) or _has_control_or_space(handle):
         return False
     prefix, value = handle.split(":", 1)
     if not value or prefix not in _KNOWN_HANDLE_PREFIXES:
@@ -435,7 +499,7 @@ def _is_well_formed_handle(handle: str) -> bool:
             and all(ch in "0123456789abcdefABCDEF" for ch in value)
         )
     if prefix in ("fact", "run"):
-        return not any(ch.isspace() for ch in value)
+        return True
     if prefix == "file" and ":" in value:
         rel, line_part = value.rsplit(":", 1)
         if line_part.isdigit() and not line_part.isascii():
@@ -447,29 +511,8 @@ def _is_well_formed_handle(handle: str) -> bool:
     return bool(value) and "\\" not in value and not value.startswith(("/", "~"))
 
 
-def _shannon_entropy(token: str) -> float:
-    counts = Counter(token)
-    total = len(token)
-    return -sum((count / total) * math.log2(count / total) for count in counts.values())
-
-
-def _looks_unsafe_text(value: str) -> bool:
-    if _PRIVATE_PATH_RE.search(value) or ".." in value or "\\" in value:
-        return True
-    if any(rx.search(value) for rx in _SECRET_RES):
-        return True
-    lowered = value.lower()
-    host = socket.gethostname().strip().lower()
-    if host and len(host) >= 4 and host in lowered:
-        return True
-    short_host = host.split(".", 1)[0]
-    if short_host and len(short_host) >= 4 and short_host in lowered:
-        return True
-    return any(_shannon_entropy(m.group(0)) > 4.0 for m in _HIGH_ENTROPY_TOKEN_RE.finditer(value))
-
-
 def _sanitize_unresolved_handle(handle: str) -> str:
-    """Redact unsafe evidence handles so drop reasons satisfy design §3.8."""
+    """Redact unsafe evidence handles deterministically so drop reasons satisfy design §3.8."""
     if ":" not in handle:
         return "<redacted>"
     prefix, value = handle.split(":", 1)
@@ -515,32 +558,42 @@ def _unresolved_handles(
     base_dir: Path | None,
     runs: Collection[str] | None,
     fact_dirs: FactDirs,
+    resolve_cache: dict[tuple[str, str | None], bool],
 ) -> list[str]:
-    cited_commit = next((h for h in evidence if h.startswith("commit:")), None)
-    cited_commit_valid_syntax = cited_commit is not None and _is_well_formed_handle(cited_commit)
+    def _resolves(handle: str, commit_arg: str | None = None) -> bool:
+        key = (handle, commit_arg)
+        cached = resolve_cache.get(key)
+        if cached is not None:
+            return cached
+        ok = (
+            resolve_handle(
+                handle,
+                claims_facts,
+                records,
+                base_dir=base_dir,
+                runs=runs,
+                fact_dirs=fact_dirs,
+                cited_commit=commit_arg,
+            )
+            is not None
+        )
+        resolve_cache[key] = ok
+        return ok
+
+    cited_commits = [h for h in evidence if h.startswith("commit:")]
+    well_formed_commits = sorted({h for h in cited_commits if _is_well_formed_handle(h)})
     unresolved: list[str] = []
     for handle in evidence:
         if not _is_well_formed_handle(handle):
             unresolved.append(_sanitize_unresolved_handle(handle))
             continue
-        if (
-            handle.startswith("file:")
-            and cited_commit is not None
-            and not cited_commit_valid_syntax
-        ):
-            unresolved.append(_sanitize_unresolved_handle(handle))
+        if handle.startswith("file:") and cited_commits:
+            if not well_formed_commits or not any(
+                _resolves(handle, commit_h) for commit_h in well_formed_commits
+            ):
+                unresolved.append(_sanitize_unresolved_handle(handle))
             continue
-        commit_arg = cited_commit if handle.startswith("file:") else None
-        resolved = resolve_handle(
-            handle,
-            claims_facts,
-            records,
-            base_dir=base_dir,
-            runs=runs,
-            fact_dirs=fact_dirs,
-            cited_commit=commit_arg,
-        )
-        if resolved is None:
+        if not _resolves(handle, None):
             unresolved.append(_sanitize_unresolved_handle(handle))
     return unresolved
 
@@ -560,6 +613,7 @@ def distill_candidates(
     validated_records = validate_records(records) if records is not None else None
     claims_fact_dirs = [(_normalize_sheet_for_claims(sheet), fdir) for sheet, fdir in fact_dirs]
     merged_facts = _merge_facts(facts)
+    resolve_cache: dict[tuple[str, str | None], bool] = {}
 
     main_pool: list[tuple[tuple[int, _DescRatio, str], str]] = []
     appendix_pool: list[tuple[tuple[int, _DescRatio, str], str]] = []
@@ -577,6 +631,7 @@ def distill_candidates(
             base_dir=base_dir,
             runs=runs,
             fact_dirs=claims_fact_dirs,
+            resolve_cache=resolve_cache,
         )
         direct_reasons: list[str] = []
         if not affects:

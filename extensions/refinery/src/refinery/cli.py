@@ -22,6 +22,7 @@ from refinery.distill import (
     distill_candidates,
     load_candidates,
     load_fact_sheet_exact,
+    load_records_safe,
 )
 from refinery.registry import RegistryError, load_projects
 from refinery.summary import parse_summary
@@ -197,7 +198,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             fact_pairs = [
                 (load_fact_sheet_exact(Path(p)), Path(p).resolve().parent) for p in args.facts
             ]
-            records = load_records(Path(args.records)) if args.records is not None else None
+            records = load_records_safe(Path(args.records)) if args.records is not None else None
             result = distill_candidates(
                 candidates_doc,
                 [sheet for sheet, _ in fact_pairs],
@@ -205,8 +206,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 base_dir=candidates_path.resolve().parent,
                 fact_dirs=fact_pairs,
             )
-        except (DistillInputError, ClaimsInputError, OSError, UnicodeError) as exc:
+        except (DistillInputError, ClaimsInputError, UnicodeError) as exc:
             print(f"tf-refinery distill: {exc}", file=sys.stderr)
+            return 2
+        except OSError as exc:
+            print(f"tf-refinery distill: {exc.strerror or type(exc).__name__}", file=sys.stderr)
             return 2
         except ClaimsToolError as exc:
             print(f"tf-refinery distill: {exc}", file=sys.stderr)
