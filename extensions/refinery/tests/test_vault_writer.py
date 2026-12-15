@@ -195,22 +195,42 @@ def test_note_write_regions_strict_existing_sha256_and_feedback_fields(tmp_path:
     )
     assert r3["version"] == 3 and r3["edited"] is False
 
-    # Multi-region note updates only the requested region and leaves sibling regions verbatim.
+    # Multi-region note updates only the requested region and leaves outside bytes verbatim.
     multi = ref_dir / "Digests" / "multi.md"
     sha_a = hashlib.sha256(b"Body A\n").hexdigest()[:12]
     sha_b = hashlib.sha256(b"Body B\n").hexdigest()[:12]
     reg_a = f"<!-- refinery:begin summary v1 sha={sha_a} -->\nBody A\n<!-- refinery:end summary -->"
     reg_b = f"<!-- refinery:begin details v1 sha={sha_b} -->\nBody B\n<!-- refinery:end details -->"
-    multi.write_bytes(
-        b"# Header\r\n" + reg_a.encode() + b"\nMiddle prose\r\n" + reg_b.encode() + b"\n"
-    )
+    prefix_b = b"# Header\r\n"
+    suffix_b = b"\nMiddle prose\r\n" + reg_b.encode() + b"\n"
+    multi.write_bytes(prefix_b + reg_a.encode() + suffix_b)
     rm = refinery_vault.write_note(
         vault, "Digests/multi.md", "summary", "New A\n", state_dir=state_dir
     )
     assert rm["version"] == 2 and rm["edited"] is False
     updated = multi.read_bytes()
-    assert b"# Header\r\n" in updated and b"Middle prose\r\n" in updated
-    assert f"<!-- refinery:begin details v1 sha={sha_b} -->\nBody B\n".encode() in updated
+    assert updated[: len(prefix_b)] == prefix_b and updated[-len(suffix_b) :] == suffix_b
+    new_sha_a = hashlib.sha256(b"New A\n").hexdigest()[:12]
+    expected_mid = (
+        f"<!-- refinery:begin summary v2 sha={new_sha_a} -->\nNew A\n<!-- refinery:end summary -->"
+    ).encode()
+    assert updated[len(prefix_b) : len(updated) - len(suffix_b)] == expected_mid
+
+    # New files respect process umask; existing files preserve their mode.
+    old_umask = os.umask(0o077)
+    try:
+        refinery_vault.write_note(
+            vault, "Digests/private.md", "body", "Secret.\n", state_dir=state_dir
+        )
+    finally:
+        os.umask(old_umask)
+    priv = ref_dir / "Digests" / "private.md"
+    assert (priv.stat().st_mode & 0o777) == 0o600
+    os.chmod(priv, 0o640)
+    refinery_vault.write_note(
+        vault, "Digests/private.md", "body", "Secret 2.\n", state_dir=state_dir
+    )
+    assert (priv.stat().st_mode & 0o777) == 0o640
 
     # Existing note without the requested region (or non-.md target) exits 3 without modifying it.
     plain = ref_dir / "Digests" / "user.md"
@@ -245,13 +265,56 @@ def test_note_write_safety_markers_state_dir_and_input_errors(tmp_path: Path) ->
             refinery_vault.write_note(vault, bad, "body", "x\n", state_dir=state_dir)
     assert _snapshot(vault) == before
 
-    # State dir inside the vault (directly or via symlink) exits 3 with vault unchanged.
+    # State dir inside the vault (direct, symlink, or case alias) exits 3 with vault unchanged.
     sym_state = tmp_path / "sym_state"
     sym_state.symlink_to(vault / "Private", target_is_directory=True)
-    for bad_state in (vault / "Private", ref_dir / ".state", sym_state):
+    bad_states = [vault / "Private", ref_dir / ".state", sym_state]
+    upper_vault = vault.parent / vault.name.upper()
+    if upper_vault.exists() and os.path.samefile(upper_vault, vault):
+        bad_states.append(upper_vault / "Private")
+    for bad_state in bad_states:
         with pytest.raises(refinery_vault.VaultSafetyError):
             refinery_vault.write_note(vault, "a.md", "body", "x\n", state_dir=bad_state)
     assert _snapshot(vault) == before
+
+    # Dangling lock symlinks pointing into the vault exit 3 without creating anything.
+    lock_state = tmp_path / "lock_state"
+    lock_state.mkdir()
+    tlock_hash = hashlib.sha256(f"{ref_dir.resolve()}:lockcheck.md".encode()).hexdigest()[:16]
+    (lock_state / f".target-{tlock_hash}.lock").symlink_to(vault / "Outside.txt")
+    with pytest.raises(refinery_vault.VaultSafetyError):
+        refinery_vault.write_note(vault, "lockcheck.md", "body", "x\n", state_dir=lock_state)
+    clean_state = tmp_path / "clean_lock_state"
+    refinery_vault.write_note(vault, "l2.md", "body", "x\n", state_dir=clean_state)
+    l2 = ref_dir / "l2.md"
+    l2.write_text(l2.read_text("utf-8").replace("x", "y"), encoding="utf-8")
+    (clean_state / ".state.lock").unlink(missing_ok=True)
+    (clean_state / ".state.lock").symlink_to(vault / "Outside.txt")
+    with pytest.raises(refinery_vault.VaultSafetyError):
+        refinery_vault.write_note(vault, "l2.md", "body", "z\n", state_dir=clean_state)
+    assert not (vault / "Outside.txt").exists()
+    l2.unlink()
+
+    # Swapping state_dir to a symlink inside the vault during before_write exits 3.
+    swap_state = tmp_path / "swap_state"
+    swap_state.mkdir()
+
+    def _swap_state(_target: Path) -> None:
+        swap_state.rmdir()
+        swap_state.symlink_to(vault / "Private", target_is_directory=True)
+
+    with pytest.raises(refinery_vault.VaultSafetyError):
+        refinery_vault.write_note(
+            vault, "swap.md", "body", "x\n", state_dir=swap_state, before_write=_swap_state
+        )
+    assert not (vault / "Private").exists()
+
+    # Existing FIFO target exits 3 immediately without blocking.
+    fifo_md = ref_dir / "pipe.md"
+    os.mkfifo(fifo_md)
+    with pytest.raises(refinery_vault.VaultSafetyError):
+        refinery_vault.write_note(vault, "pipe.md", "body", "x\n", state_dir=state_dir)
+    fifo_md.unlink()
 
     # Vault whose Refinery/ itself is a symlink redirects outside Refinery/ -> exit 3.
     sym_vault = tmp_path / "sym_vault"
@@ -260,14 +323,16 @@ def test_note_write_safety_markers_state_dir_and_input_errors(tmp_path: Path) ->
     with pytest.raises(refinery_vault.VaultSafetyError):
         refinery_vault.write_note(sym_vault, "a.md", "body", "x\n", state_dir=state_dir)
 
-    # Malformed, crossed, nested, duplicate, and 4301-digit version markers -> exit 3.
+    # Malformed, crossed, nested, duplicate, 4301-digit, and max-overflow markers -> exit 3.
     note = ref_dir / "broken.md"
     huge_v = "9" * 4301
+    max_v = "9" * 18
     for bad_text in (
         "<!-- refinery:begin body v1 sha=0123456789ab -->\nOnly begin.\n",
         "Only end.\n<!-- refinery:end body -->\n",
         "<!-- refinery:begin body v1 sha=bad -->\nBad sha.\n<!-- refinery:end body -->\n",
         f"<!-- refinery:begin body v{huge_v} sha=0123456789ab -->\nX\n<!-- refinery:end body -->\n",
+        f"<!-- refinery:begin body v{max_v} sha=0123456789ab -->\nX\n<!-- refinery:end body -->\n",
         (
             "<!-- refinery:begin body v1 sha=0123456789ab -->\n"
             "<!-- refinery:begin other v1 sha=0123456789ab -->\n"
@@ -295,13 +360,12 @@ def test_note_write_safety_markers_state_dir_and_input_errors(tmp_path: Path) ->
     assert note.read_bytes() == raw_bad
     assert refinery_vault.load_feedback_items(state_dir) == []
 
-    # Invalid region names and marker injection in content -> exit 2 (VaultInputError).
+    # Invalid region names and byte-level marker injection (including Unicode tail) -> exit 2.
     with pytest.raises(refinery_vault.VaultInputError):
         refinery_vault.write_note(vault, "ok.md", "bad name", "x\n", state_dir=state_dir)
-    with pytest.raises(refinery_vault.VaultInputError):
-        refinery_vault.write_note(
-            vault, "ok.md", "body", "a\n<!-- refinery:end body -->\n", state_dir=state_dir
-        )
+    for bad_content in ("a\n<!-- refinery:end body -->\n", "<!-- refinery:begin\u00e9\n"):
+        with pytest.raises(refinery_vault.VaultInputError):
+            refinery_vault.write_note(vault, "ok.md", "body", bad_content, state_dir=state_dir)
 
 
 def test_note_write_concurrent_races_dir_swap_and_feedback_locking(
@@ -315,12 +379,16 @@ def test_note_write_concurrent_races_dir_swap_and_feedback_locking(
     (vault / "Refinery" / "example-conflict-resolution.md").write_text("Topic.\n", encoding="utf-8")
     refinery_vault.write_note(vault, "example.md", "summary", "V1.\n", state_dir=state_dir)
 
-    # Syncthing conflict copy triggers VaultConflictError.
-    st_copy = vault / "Refinery" / "example.sync-conflict-20261215-090000-ABCDEFG.md"
-    st_copy.write_text("conflict", encoding="utf-8")
-    with pytest.raises(refinery_vault.VaultConflictError):
-        refinery_vault.write_note(vault, "example.md", "summary", "V2.\n", state_dir=state_dir)
-    st_copy.unlink()
+    # Syncthing and case-variant conflict copies trigger VaultConflictError.
+    for cname in (
+        "example.sync-conflict-20261215-090000-ABCDEFG.md",
+        "Example (conflicted copy 2026-12-10).md",
+    ):
+        copy_path = vault / "Refinery" / cname
+        copy_path.write_text("conflict", encoding="utf-8")
+        with pytest.raises(refinery_vault.VaultConflictError):
+            refinery_vault.write_note(vault, "example.md", "summary", "V2.\n", state_dir=state_dir)
+        copy_path.unlink()
 
     # Concurrent creation of a brand-new note during before_write aborts without overwriting.
     with pytest.raises(refinery_vault.VaultConflictError):
@@ -352,20 +420,77 @@ def test_note_write_concurrent_races_dir_swap_and_feedback_locking(
     assert list(outside_dir.iterdir()) == []
     sub.unlink()
 
-    # Edit occurring DURING feedback persistence is detected before commit and not overwritten.
+    # Edit occurring DURING feedback persistence is detected, rolls back feedback, and does not dup.
     note = vault / "Refinery" / "example.md"
     note.write_text(note.read_text("utf-8").replace("V1.", "Edit one."), encoding="utf-8")
     mid_edit = note.read_bytes() + b"\nEdit during persistence.\n"
     real_append = refinery_vault._append_feedback_item
 
-    def _mutate_during_persist(sd: Path, item: dict[str, Any]) -> None:
-        real_append(sd, item)
+    def _mutate_during_persist(sd: Path, item: dict[str, Any], **kw: Any) -> bool:
+        added = real_append(sd, item, **kw)
         note.write_bytes(mid_edit)
+        return added
 
     monkeypatch.setattr(refinery_vault, "_append_feedback_item", _mutate_during_persist)
     with pytest.raises(refinery_vault.VaultConflictError):
         refinery_vault.write_note(vault, "example.md", "summary", "V2.\n", state_dir=state_dir)
     assert note.read_bytes() == mid_edit
+    assert refinery_vault.load_feedback_items(state_dir) == []
+    monkeypatch.undo()
+
+    # Duplicate feedback append (e.g., retry after interrupted write) is idempotent by id.
+    sample_fb = {
+        "id": "edit-0123456789ab",
+        "target": "Refinery/a.md#b",
+        "kind": "style",
+        "text": "T\n",
+        "source": "edit",
+        "status": "open",
+    }
+    assert refinery_vault._append_feedback_item(state_dir, sample_fb) is True
+    assert refinery_vault._append_feedback_item(state_dir, sample_fb) is False
+    assert len(refinery_vault.load_feedback_items(state_dir)) == 1
+
+    # Moving parent directory outside Refinery/ during feedback persistence exits 3.
+    moved_dir = tmp_path / "moved_outside"
+    refinery_vault.write_note(vault, "movdir/doc.md", "summary", "Init.\n", state_dir=state_dir)
+    mdoc = vault / "Refinery" / "movdir" / "doc.md"
+    mdoc.write_text(mdoc.read_text("utf-8").replace("Init.", "Edited."), encoding="utf-8")
+    mdoc_before = mdoc.read_bytes()
+
+    def _move_during_persist(sd: Path, item: dict[str, Any], **kw: Any) -> bool:
+        added = real_append(sd, item, **kw)
+        (vault / "Refinery" / "movdir").rename(moved_dir)
+        return added
+
+    monkeypatch.setattr(refinery_vault, "_append_feedback_item", _move_during_persist)
+    with pytest.raises(refinery_vault.VaultSafetyError):
+        refinery_vault.write_note(vault, "movdir/doc.md", "summary", "New.\n", state_dir=state_dir)
+    assert (moved_dir / "doc.md").read_bytes() == mdoc_before
+    monkeypatch.undo()
+
+    # External atomic replacement during final read (inode swap) is detected as VaultConflictError.
+    refinery_vault.write_note(vault, "swap_ino.md", "summary", "Ino1.\n", state_dir=state_dir)
+    sino = vault / "Refinery" / "swap_ino.md"
+    sino_bytes = sino.read_bytes()
+    real_read_fd = refinery_vault._read_regular_file_fd
+    calls = 0
+
+    def _replace_during_final_read(pfd: int, fname: str) -> Any:
+        nonlocal calls
+        snap = real_read_fd(pfd, fname)
+        if fname == "swap_ino.md":
+            calls += 1
+            if calls == 3:
+                alt = sino.with_name("swap_ino.alt")
+                alt.write_bytes(sino_bytes)
+                os.replace(alt, sino)
+        return snap
+
+    monkeypatch.setattr(refinery_vault, "_read_regular_file_fd", _replace_during_final_read)
+    with pytest.raises(refinery_vault.VaultConflictError):
+        refinery_vault.write_note(vault, "swap_ino.md", "summary", "Ino2.\n", state_dir=state_dir)
+    assert sino.read_bytes() == sino_bytes
     monkeypatch.undo()
 
     # Parallel edits to distinct notes sharing one state_dir preserve every feedback item.
@@ -443,18 +568,37 @@ def test_note_attach_svg_ownership_safety_and_races(tmp_path: Path) -> None:
         refinery_vault.attach_svg(vault, "example/a.svg", svg1, state_dir=vault / "Private")
     assert _snapshot(vault) == snap
 
-    # Non-.svg source, non-SVG XML, wrong XML namespace, and entity declarations exit 2.
+    # Non-.svg, non-SVG XML, wrong namespace, UTF-16LE/encoding mismatch, and entities exit 2.
     bad_png = tmp_path / "img.png"
     bad_png.write_bytes(b"\x89PNG\r\n")
     bad_xml = tmp_path / "not_svg.svg"
     bad_xml.write_text("<html><body>nope</body></html>", encoding="utf-8")
     bad_ns = tmp_path / "wrong_ns.svg"
     bad_ns.write_text('<svg xmlns="urn:example"/>', encoding="utf-8")
+    utf16_le = tmp_path / "utf16le.svg"
+    utf16_le.write_bytes("<svg/>".encode("utf-16-le"))
+    bad_enc = tmp_path / "bad_enc.svg"
+    bad_enc.write_bytes(b'<?xml version="1.0" encoding="UTF-16"?><svg/>')
     xxe_svg = tmp_path / "xxe.svg"
     xxe_svg.write_text('<!DOCTYPE svg [<!ENTITY x "y">]><svg>&x;</svg>', encoding="utf-8")
-    for bad_src in (tmp_path / "missing.svg", bad_png, bad_xml, bad_ns, xxe_svg):
+    for bad_src in (tmp_path / "missing.svg", bad_png, bad_xml, bad_ns, utf16_le, bad_enc, xxe_svg):
         proc = _attach(vault, state_dir, "example/fresh.svg", bad_src)
         assert proc.returncode == 2 and proc.stdout == "" and _snapshot(vault) == snap
+
+    # Existing FIFO target exits 3 immediately without hanging.
+    fifo_svg = vault / "Refinery" / "example" / "fifo.svg"
+    os.mkfifo(fifo_svg)
+    with pytest.raises(refinery_vault.VaultSafetyError):
+        refinery_vault.attach_svg(vault, "example/fifo.svg", svg1, state_dir=state_dir)
+    fifo_svg.unlink()
+
+    # Malformed attachments.json fails BEFORE writing a new SVG (leaving no unowned file).
+    bad_idx_state = tmp_path / "bad_idx_state"
+    bad_idx_state.mkdir()
+    (bad_idx_state / "attachments.json").write_text("{", encoding="utf-8")
+    with pytest.raises(refinery_vault.VaultConflictError):
+        refinery_vault.attach_svg(vault, "example/never_written.svg", svg1, state_dir=bad_idx_state)
+    assert not (vault / "Refinery" / "example" / "never_written.svg").exists()
 
     # Concurrent modification during attach_svg raises VaultConflictError (exit 1).
     refinery_vault.attach_svg(vault, "example/race.svg", svg1, state_dir=state_dir)

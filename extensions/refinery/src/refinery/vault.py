@@ -10,7 +10,6 @@ import os
 import re
 import secrets
 import stat
-import tempfile
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -24,8 +23,9 @@ _FEEDBACK_FILENAME = "feedback.jsonl"
 _ATTACHMENTS_FILENAME = "attachments.json"
 _STATE_LOCK_FILENAME = ".state.lock"
 
+_MAX_REGION_VERSION = 10**18 - 1
+
 _REGION_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-_CONTENT_MARKER_RE = re.compile(r"(?m)^<!-- refinery:(?:begin|end)\b")
 _ANY_MARKER_LINE_RE = re.compile(rb"(?m)^<!-- refinery:(?:begin|end)\b[^\r\n]*")
 _STRICT_BEGIN_RE = re.compile(
     rb"^<!-- refinery:begin ([A-Za-z0-9._-]+) v([1-9][0-9]{0,17}) sha=([0-9a-f]{12}) -->$"
@@ -33,6 +33,9 @@ _STRICT_BEGIN_RE = re.compile(
 _STRICT_END_RE = re.compile(rb"^<!-- refinery:end ([A-Za-z0-9._-]+) -->$")
 
 _ENTITY_DECL_RE = re.compile(r"<!ENTITY\b", re.IGNORECASE)
+_XML_ENCODING_RE = re.compile(
+    r"^\s*<\?xml\b[^>]*\bencoding\s*=\s*['\"]([^'\"]+)['\"]", re.IGNORECASE
+)
 _SVG_ROOT_TAGS = frozenset({"svg", "{http://www.w3.org/2000/svg}svg"})
 
 _CONFLICT_PATTERNS = (
@@ -46,6 +49,7 @@ _CONFLICT_PATTERNS = (
 )
 
 _RegionSpan = tuple[int, int, int, str, bytes]
+_FileSnapshot = tuple[bytes, int, tuple[int, int]]
 
 
 class VaultInputError(ValueError):
@@ -58,6 +62,18 @@ class VaultSafetyError(Exception):
 
 class VaultConflictError(RuntimeError):
     """Raised when a concurrent modification or conflict copy is detected (exit code 1)."""
+
+
+def _path_is_inside_vault(candidate: Path, vault_root: Path) -> bool:
+    if candidate == vault_root or candidate.is_relative_to(vault_root):
+        return True
+    for ancestor in (candidate, *candidate.parents):
+        try:
+            if ancestor.exists() and os.path.samefile(ancestor, vault_root):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _resolve_state_dir(state_dir: Path | None = None, *, vault_root: Path | None = None) -> Path:
@@ -85,24 +101,89 @@ def _resolve_state_dir(state_dir: Path | None = None, *, vault_root: Path | None
     if resolved.is_symlink():
         raise VaultSafetyError("state directory contains a symlink loop")
     for candidate in (raw_abs, resolved):
-        if candidate == vault_root or candidate.is_relative_to(vault_root):
+        if _path_is_inside_vault(candidate, vault_root):
             raise VaultSafetyError("state directory must be outside the vault")
     return resolved
 
 
-@contextmanager
-def _file_lock(state_dir: Path, lock_name: str = _STATE_LOCK_FILENAME) -> Iterator[None]:
-    state_dir.mkdir(parents=True, exist_ok=True)
-    lock_path = state_dir / lock_name
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+def _open_state_dir_fd(
+    state_dir: Path, *, vault_root: Path | None = None, create: bool = True
+) -> int:
+    """Open ``state_dir`` with ``O_NOFOLLOW`` and verify it remains outside ``vault_root``."""
+    resolved = _resolve_state_dir(state_dir, vault_root=vault_root)
+    if create:
+        resolved.mkdir(parents=True, exist_ok=True)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        dir_fd = os.open(resolved, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+            raise VaultSafetyError("state directory was replaced by a symlink") from exc
+        raise
+    if vault_root is not None:
         try:
-            yield
+            canon = resolved.resolve(strict=True)
+            if _path_is_inside_vault(canon, vault_root):
+                raise VaultSafetyError("state directory resolves inside the vault")
+            verify_fd = os.open(canon, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                if not os.path.sameopenfile(dir_fd, verify_fd):
+                    raise VaultSafetyError("state directory changed during validation")
+            finally:
+                os.close(verify_fd)
+        except BaseException:
+            os.close(dir_fd)
+            raise
+    return dir_fd
+
+
+@contextmanager
+def _file_lock(
+    state_dir: Path,
+    lock_name: str = _STATE_LOCK_FILENAME,
+    *,
+    vault_root: Path | None = None,
+) -> Iterator[int]:
+    """Acquire an exclusive flock inside an ``O_NOFOLLOW``-anchored state directory fd."""
+    dir_fd = _open_state_dir_fd(state_dir, vault_root=vault_root, create=True)
+    lock_fd: int | None = None
+    try:
+        create_flags = os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+        open_flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+        for _ in range(4):
+            try:
+                lock_fd = os.open(lock_name, create_flags, 0o600, dir_fd=dir_fd)
+                break
+            except FileExistsError:
+                try:
+                    lock_fd = os.open(lock_name, open_flags, dir_fd=dir_fd)
+                    break
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    if exc.errno in {errno.ELOOP, errno.ENXIO}:
+                        raise VaultSafetyError(
+                            "state lock file must not be a symlink or special file"
+                        ) from exc
+                    raise
+            except OSError as exc:
+                if exc.errno in {errno.ELOOP, errno.ENXIO}:
+                    raise VaultSafetyError(
+                        "state lock file must not be a symlink or special file"
+                    ) from exc
+                raise
+        else:
+            raise VaultConflictError("could not open state lock file cleanly")
+        if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+            raise VaultSafetyError("state lock file must be a regular file")
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        try:
+            yield dir_fd
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
     finally:
-        os.close(fd)
+        if lock_fd is not None:
+            os.close(lock_fd)
+        os.close(dir_fd)
 
 
 def _resolve_refinery_target(
@@ -162,23 +243,25 @@ def _find_conflict_names(
     names: list[str], target_name: str, is_dir: Callable[[str], bool]
 ) -> list[str]:
     target_path = Path(target_name)
-    stem = target_path.stem
-    suffix_lower = target_path.suffix.lower()
+    stem_cf = target_path.stem.casefold()
+    suffix_cf = target_path.suffix.casefold()
+    target_cf = target_name.casefold()
     conflicts: list[str] = []
     for name in sorted(names):
-        if name == target_name or is_dir(name):
+        if name.casefold() == target_cf or is_dir(name):
             continue
         entry = Path(name)
+        entry_stem_cf = entry.stem.casefold()
         if (
-            entry.suffix.lower() == suffix_lower
-            and entry.stem.startswith(stem)
-            and len(entry.stem) > len(stem)
-            and _matches_conflict_suffix(entry.stem[len(stem) :])
+            entry.suffix.casefold() == suffix_cf
+            and entry_stem_cf.startswith(stem_cf)
+            and len(entry_stem_cf) > len(stem_cf)
+            and _matches_conflict_suffix(entry.stem[len(target_path.stem) :])
         ):
             conflicts.append(name)
             continue
         if (
-            name.startswith(target_name)
+            name.casefold().startswith(target_cf)
             and len(name) > len(target_name)
             and _matches_conflict_suffix(name[len(target_name) :])
         ):
@@ -252,15 +335,15 @@ def _open_refinery_parent_fd(vault_root: Path, rel_posix: str, *, create: bool) 
         raise
 
 
-def _read_regular_file_fd(parent_fd: int, filename: str) -> tuple[bytes, int] | None:
-    flags = os.O_RDONLY | os.O_NOFOLLOW
+def _read_regular_file_fd(parent_fd: int, filename: str) -> _FileSnapshot | None:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
         fd = os.open(filename, flags, dir_fd=parent_fd)
     except FileNotFoundError:
         return None
     except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            raise VaultSafetyError("target file was replaced by a symlink") from exc
+        if exc.errno in {errno.ELOOP, errno.ENXIO}:
+            raise VaultSafetyError("target path is a symlink or special file") from exc
         raise
     try:
         st = os.fstat(fd)
@@ -269,24 +352,26 @@ def _read_regular_file_fd(parent_fd: int, filename: str) -> tuple[bytes, int] | 
         chunks: list[bytes] = []
         while chunk := os.read(fd, 65536):
             chunks.append(chunk)
-        return b"".join(chunks), stat.S_IMODE(st.st_mode)
+        return b"".join(chunks), stat.S_IMODE(st.st_mode), (st.st_dev, st.st_ino)
     finally:
         os.close(fd)
 
 
-def _stage_temp_file_fd(parent_fd: int, data: bytes, *, mode: int) -> str:
+def _stage_temp_file_fd(parent_fd: int, data: bytes, *, mode: int | None) -> str:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    open_mode = 0o666 if mode is None else mode
     for _ in range(32):
         tmp_name = f".refinery-tmp-{secrets.token_hex(8)}"
         try:
-            fd = os.open(tmp_name, flags, mode, dir_fd=parent_fd)
+            fd = os.open(tmp_name, flags, open_mode, dir_fd=parent_fd)
             break
         except FileExistsError:
             continue
     else:
         raise VaultConflictError("could not allocate unique temporary file")
     try:
-        os.fchmod(fd, mode)
+        if mode is not None:
+            os.fchmod(fd, mode)
         view = memoryview(data)
         while view:
             written = os.write(fd, view)
@@ -303,6 +388,17 @@ def _stage_temp_file_fd(parent_fd: int, data: bytes, *, mode: int) -> str:
     return tmp_name
 
 
+def _verify_parent_still_in_refinery(vault_root: Path, rel_posix: str, parent_fd: int) -> None:
+    check_fd = _open_refinery_parent_fd(vault_root, rel_posix, create=False)
+    if check_fd is None:
+        raise VaultSafetyError("target parent directory moved or vanished outside Refinery/")
+    try:
+        if not os.path.sameopenfile(parent_fd, check_fd):
+            raise VaultSafetyError("target parent directory moved or changed before commit")
+    finally:
+        os.close(check_fd)
+
+
 def _commit_staged_file(
     vault_root: Path,
     rel_posix: str,
@@ -311,27 +407,39 @@ def _commit_staged_file(
     *,
     existed: bool,
     initial_bytes: bytes | None,
-    mode: int,
+    mode: int | None,
     label: str,
-    before_commit: Callable[[], None] | None = None,
+    before_commit: Callable[[], bool] | None = None,
+    rollback_commit: Callable[[], None] | None = None,
 ) -> None:
     """Stage ``data`` inside an ``O_NOFOLLOW``-anchored ``dir_fd``, revalidate, and commit."""
     parent_fd = _open_refinery_parent_fd(vault_root, rel_posix, create=True)
     assert parent_fd is not None
     tmp_name: str | None = None
+    persisted = False
     try:
         tmp_name = _stage_temp_file_fd(parent_fd, data, mode=mode)
         if before_commit is not None:
-            before_commit()
+            persisted = before_commit()
 
         # Final revalidation immediately before atomic commit.
+        _verify_parent_still_in_refinery(vault_root, rel_posix, parent_fd)
         _check_no_conflicts_fd(parent_fd, target_name)
         if existed:
             current = _read_regular_file_fd(parent_fd, target_name)
             if current is None:
                 raise VaultConflictError(f"{label} was removed between read and write")
-            if current[0] != initial_bytes:
+            current_bytes, _, read_dev_ino = current
+            if current_bytes != initial_bytes:
                 raise VaultConflictError(f"{label} changed between read and write")
+            try:
+                dir_st = os.stat(target_name, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError as exc:
+                raise VaultConflictError(f"{label} was removed during final read") from exc
+            if not stat.S_ISREG(dir_st.st_mode):
+                raise VaultSafetyError("target path is not a regular file")
+            if (dir_st.st_dev, dir_st.st_ino) != read_dev_ino:
+                raise VaultConflictError(f"{label} was replaced during final read")
             os.rename(tmp_name, target_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
             tmp_name = None
         else:
@@ -341,6 +449,13 @@ def _commit_staged_file(
                 raise VaultConflictError(f"{label} was created between read and write") from exc
             os.unlink(tmp_name, dir_fd=parent_fd)
             tmp_name = None
+    except BaseException:
+        if persisted and rollback_commit is not None:
+            try:
+                rollback_commit()
+            except OSError:
+                pass
+        raise
     finally:
         if tmp_name is not None:
             try:
@@ -350,20 +465,19 @@ def _commit_staged_file(
         os.close(parent_fd)
 
 
-def _atomic_write_state_bytes(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".refinery-tmp-", dir=path.parent)
-    tmp_path = Path(tmp_name)
+def _atomic_write_state_bytes_fd(dir_fd: int, filename: str, data: bytes) -> None:
     try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(tmp_path, 0o600)
-        os.replace(tmp_path, path)
+        st = os.stat(filename, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        st = None
+    if st is not None and not stat.S_ISREG(st.st_mode):
+        raise VaultSafetyError(f"state file {filename!r} is not a regular file")
+    tmp_name = _stage_temp_file_fd(dir_fd, data, mode=0o600)
+    try:
+        os.rename(tmp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
     except BaseException:
         try:
-            tmp_path.unlink(missing_ok=True)
+            os.unlink(tmp_name, dir_fd=dir_fd)
         except OSError:
             pass
         raise
@@ -377,9 +491,9 @@ def _validate_region(region: str) -> None:
 def _prepare_region_body(content: str) -> tuple[bytes, str]:
     if not isinstance(content, str):
         raise VaultInputError("content must be a string")
-    if _CONTENT_MARKER_RE.search(content):
-        raise VaultInputError("content must not contain refinery region marker lines")
     raw_body = content.encode("utf-8")
+    if _ANY_MARKER_LINE_RE.search(raw_body):
+        raise VaultInputError("content must not contain refinery region marker lines")
     body_bytes = raw_body if (not raw_body or raw_body.endswith(b"\n")) else raw_body + b"\n"
     sha = hashlib.sha256(body_bytes).hexdigest()[:12]
     return body_bytes, sha
@@ -446,23 +560,66 @@ def _parse_note_regions(existing_bytes: bytes) -> dict[str, _RegionSpan]:
     return regions
 
 
-def _append_feedback_item(state_dir: Path, item: dict[str, Any]) -> None:
-    with _file_lock(state_dir):
-        fb_path = state_dir / _FEEDBACK_FILENAME
-        existing = fb_path.read_bytes() if fb_path.exists() else b""
-        if existing and not existing.endswith(b"\n"):
-            existing += b"\n"
+def _parse_feedback_lines(raw_bytes: bytes) -> list[dict[str, Any]]:
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise VaultInputError("cannot decode feedback store as UTF-8") from exc
+    items: list[dict[str, Any]] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            raise VaultInputError(f"invalid JSON in feedback store line {lineno}") from exc
+        if not isinstance(parsed, dict):
+            raise VaultInputError(f"feedback store line {lineno} must be a JSON object")
+        items.append(parsed)
+    return items
+
+
+def _append_feedback_item(
+    state_dir: Path, item: dict[str, Any], *, vault_root: Path | None = None
+) -> bool:
+    """Persist ``item`` idempotently by ``id``; return ``True`` if newly appended."""
+    with _file_lock(state_dir, vault_root=vault_root) as dir_fd:
+        snap = _read_regular_file_fd(dir_fd, _FEEDBACK_FILENAME)
+        existing_bytes = snap[0] if snap is not None else b""
+        if existing_bytes:
+            existing_items = _parse_feedback_lines(existing_bytes)
+            if any(entry.get("id") == item["id"] for entry in existing_items):
+                return False
+            if not existing_bytes.endswith(b"\n"):
+                existing_bytes += b"\n"
         line = json.dumps(item, ensure_ascii=True, sort_keys=True).encode("utf-8") + b"\n"
-        _atomic_write_state_bytes(fb_path, existing + line)
+        _atomic_write_state_bytes_fd(dir_fd, _FEEDBACK_FILENAME, existing_bytes + line)
+        return True
 
 
-def _read_attachments_index_unlocked(state_dir: Path) -> dict[str, str]:
-    idx_path = state_dir / _ATTACHMENTS_FILENAME
-    if not idx_path.exists():
+def _remove_feedback_item_by_id(
+    state_dir: Path, item_id: str, *, vault_root: Path | None = None
+) -> None:
+    with _file_lock(state_dir, vault_root=vault_root) as dir_fd:
+        snap = _read_regular_file_fd(dir_fd, _FEEDBACK_FILENAME)
+        if snap is None:
+            return
+        kept = [entry for entry in _parse_feedback_lines(snap[0]) if entry.get("id") != item_id]
+        payload = b"".join(
+            json.dumps(entry, ensure_ascii=True, sort_keys=True).encode("utf-8") + b"\n"
+            for entry in kept
+        )
+        _atomic_write_state_bytes_fd(dir_fd, _FEEDBACK_FILENAME, payload)
+
+
+def _read_attachments_index_fd(dir_fd: int) -> dict[str, str]:
+    snap = _read_regular_file_fd(dir_fd, _ATTACHMENTS_FILENAME)
+    if snap is None:
         return {}
     try:
-        parsed = json.loads(idx_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        parsed = json.loads(snap[0].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise VaultConflictError("attachment hash store could not be read") from exc
     if not isinstance(parsed, dict) or not all(
         isinstance(k, str) and isinstance(v, str) for k, v in parsed.items()
@@ -471,22 +628,23 @@ def _read_attachments_index_unlocked(state_dir: Path) -> dict[str, str]:
     return dict(parsed)
 
 
-def _get_attachment_hash(state_dir: Path, entry_key: str) -> str | None:
-    idx_path = state_dir / _ATTACHMENTS_FILENAME
-    if not idx_path.exists():
-        return None
-    with _file_lock(state_dir):
-        return _read_attachments_index_unlocked(state_dir).get(entry_key)
+def _load_attachments_index_checked(
+    state_dir: Path, *, vault_root: Path | None = None
+) -> dict[str, str]:
+    with _file_lock(state_dir, vault_root=vault_root) as dir_fd:
+        return _read_attachments_index_fd(dir_fd)
 
 
-def _set_attachment_hash(state_dir: Path, entry_key: str, sha: str) -> None:
-    with _file_lock(state_dir):
-        index = _read_attachments_index_unlocked(state_dir)
+def _set_attachment_hash(
+    state_dir: Path, entry_key: str, sha: str, *, vault_root: Path | None = None
+) -> None:
+    with _file_lock(state_dir, vault_root=vault_root) as dir_fd:
+        index = _read_attachments_index_fd(dir_fd)
         index[entry_key] = sha
         payload = (json.dumps(index, indent=2, sort_keys=True, ensure_ascii=True) + "\n").encode(
             "utf-8"
         )
-        _atomic_write_state_bytes(state_dir / _ATTACHMENTS_FILENAME, payload)
+        _atomic_write_state_bytes_fd(dir_fd, _ATTACHMENTS_FILENAME, payload)
 
 
 def _validate_svg_source(svg_path: Path) -> tuple[bytes, str]:
@@ -499,14 +657,19 @@ def _validate_svg_source(svg_path: Path) -> tuple[bytes, str]:
         svg_bytes = src.read_bytes()
     except OSError as exc:
         raise VaultInputError(f"cannot read SVG source file: {src.name}") from exc
+    if b"\x00" in svg_bytes:
+        raise VaultInputError(f"SVG source file must be UTF-8 without NUL bytes: {src.name}")
     try:
         svg_text = svg_bytes.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise VaultInputError(f"SVG source file is not valid UTF-8: {src.name}") from exc
+    enc_m = _XML_ENCODING_RE.match(svg_text)
+    if enc_m is not None and enc_m.group(1).strip().lower() not in {"utf-8", "utf8"}:
+        raise VaultInputError(f"SVG source file XML declaration must be UTF-8: {src.name}")
     if _ENTITY_DECL_RE.search(svg_text):
         raise VaultInputError("SVG source file must not contain XML entity declarations")
     try:
-        root = ET.fromstring(svg_text)
+        root = ET.fromstring(svg_bytes)
     except ET.ParseError as exc:
         raise VaultInputError(f"SVG source file is not valid XML: {src.name}") from exc
     if root.tag not in _SVG_ROOT_TAGS:
@@ -571,7 +734,7 @@ def write_note(
     _check_no_conflicts_path(target)
 
     parent_fd = _open_refinery_parent_fd(vault_root, rel_posix, create=False)
-    initial: tuple[bytes, int] | None = None
+    initial: _FileSnapshot | None = None
     if parent_fd is not None:
         try:
             _check_no_conflicts_fd(parent_fd, target.name)
@@ -581,7 +744,7 @@ def write_note(
 
     existed = initial is not None
     initial_bytes = initial[0] if initial is not None else None
-    initial_mode = initial[1] if initial is not None else 0o644
+    initial_mode: int | None = initial[1] if initial is not None else None
 
     edited = False
     feedback_item: dict[str, Any] | None = None
@@ -593,6 +756,8 @@ def write_note(
         if region not in regions:
             raise VaultSafetyError(f"existing note does not contain region {region!r}")
         start, end, prev_version, stored_sha, old_body = regions[region]
+        if prev_version >= _MAX_REGION_VERSION:
+            raise VaultSafetyError("region version exceeds maximum supported value (10^18 - 1)")
         actual_sha = hashlib.sha256(old_body).hexdigest()[:12]
         if actual_sha != stored_sha:
             try:
@@ -623,7 +788,7 @@ def write_note(
     target_lock = (
         f".target-{hashlib.sha256(f'{refinery_root}:{rel_posix}'.encode()).hexdigest()[:16]}.lock"
     )
-    with _file_lock(resolved_state, target_lock):
+    with _file_lock(resolved_state, target_lock, vault_root=vault_root):
         _precheck_before_stage(
             vault,
             vault_root,
@@ -635,7 +800,16 @@ def write_note(
             label="note",
         )
         persist_fn = (
-            (lambda: _append_feedback_item(resolved_state, feedback_item))
+            (lambda: _append_feedback_item(resolved_state, feedback_item, vault_root=vault_root))
+            if feedback_item is not None
+            else None
+        )
+        rollback_fn = (
+            (
+                lambda: _remove_feedback_item_by_id(
+                    resolved_state, feedback_item["id"], vault_root=vault_root
+                )
+            )
             if feedback_item is not None
             else None
         )
@@ -649,6 +823,7 @@ def write_note(
             mode=initial_mode,
             label="note",
             before_commit=persist_fn,
+            rollback_commit=rollback_fn,
         )
 
     return {
@@ -683,7 +858,7 @@ def attach_svg(
     entry_key = f"{vault_key}:{rel_posix}"
 
     parent_fd = _open_refinery_parent_fd(vault_root, rel_posix, create=False)
-    initial: tuple[bytes, int] | None = None
+    initial: _FileSnapshot | None = None
     if parent_fd is not None:
         try:
             _check_no_conflicts_fd(parent_fd, target.name)
@@ -693,11 +868,13 @@ def attach_svg(
 
     existed = initial is not None
     initial_bytes = initial[0] if initial is not None else None
-    initial_mode = initial[1] if initial is not None else 0o644
+    initial_mode: int | None = initial[1] if initial is not None else None
+
+    index = _load_attachments_index_checked(resolved_state, vault_root=vault_root)
     if existed:
         assert initial_bytes is not None
         current_sha = hashlib.sha256(initial_bytes).hexdigest()
-        stored_sha = _get_attachment_hash(resolved_state, entry_key)
+        stored_sha = index.get(entry_key)
         if stored_sha is None or current_sha != stored_sha:
             raise VaultSafetyError(f"refusing to overwrite unowned or modified file: {rel_posix}")
 
@@ -705,7 +882,8 @@ def attach_svg(
         before_write(target)
 
     target_lock = f".target-{hashlib.sha256(entry_key.encode()).hexdigest()[:16]}.lock"
-    with _file_lock(resolved_state, target_lock):
+    with _file_lock(resolved_state, target_lock, vault_root=vault_root):
+        _load_attachments_index_checked(resolved_state, vault_root=vault_root)
         _precheck_before_stage(
             vault,
             vault_root,
@@ -726,7 +904,7 @@ def attach_svg(
             mode=initial_mode,
             label="attachment",
         )
-        _set_attachment_hash(resolved_state, entry_key, new_sha)
+        _set_attachment_hash(resolved_state, entry_key, new_sha, vault_root=vault_root)
 
     return {
         "schema": SCHEMA,
@@ -745,20 +923,8 @@ def load_feedback_items(state_dir: Path | None = None) -> list[dict[str, Any]]:
     fb_path = resolved_state / _FEEDBACK_FILENAME
     if not fb_path.exists():
         return []
-    items: list[dict[str, Any]] = []
     try:
-        text = fb_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+        raw = fb_path.read_bytes()
+    except OSError as exc:
         raise VaultInputError("cannot read feedback store") from exc
-    for lineno, line in enumerate(text.splitlines(), start=1):
-        stripped = line.strip()
-        if not stripped:
-            continue
-        try:
-            parsed = json.loads(stripped)
-        except json.JSONDecodeError as exc:
-            raise VaultInputError(f"invalid JSON in feedback store line {lineno}") from exc
-        if not isinstance(parsed, dict):
-            raise VaultInputError(f"feedback store line {lineno} must be a JSON object")
-        items.append(parsed)
-    return items
+    return _parse_feedback_lines(raw)
