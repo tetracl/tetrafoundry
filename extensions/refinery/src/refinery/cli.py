@@ -19,6 +19,13 @@ from refinery.claims import (
 from refinery.collect import CollectorError, CollectorInputError, collect_github
 from refinery.registry import RegistryError, load_projects
 from refinery.summary import parse_summary
+from refinery.vault import (
+    VaultConflictError,
+    VaultInputError,
+    VaultSafetyError,
+    attach_svg,
+    write_note,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -137,9 +144,46 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         print(json.dumps(result, indent=2, ensure_ascii=True))
         return 0 if all(c["resolved"] for c in result["claims"]) else 1
+    if args.command == "note" and args.note_command == "write":
+        raw_state = os.environ.get("REFINERY_STATE_DIR", "").strip()
+        state_dir = Path(os.path.expanduser(raw_state)) if raw_state else None
+        try:
+            vault = _resolve_vault()
+            content_text = Path(args.content).read_text(encoding="utf-8-sig")
+        except (RegistryError, OSError, UnicodeDecodeError) as exc:
+            print(f"tf-refinery note write: {exc}", file=sys.stderr)
+            return 2
+        try:
+            result = write_note(vault, args.path, args.region, content_text, state_dir=state_dir)
+        except VaultSafetyError as exc:
+            print(f"tf-refinery note write: {exc}", file=sys.stderr)
+            return 3
+        except VaultInputError as exc:
+            print(f"tf-refinery note write: {exc}", file=sys.stderr)
+            return 2
+        except (VaultConflictError, OSError) as exc:
+            print(f"tf-refinery note write: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(result, indent=2, ensure_ascii=True))
+        return 0
+    if args.command == "note" and args.note_command == "attach":
+        raw_state = os.environ.get("REFINERY_STATE_DIR", "").strip()
+        state_dir = Path(os.path.expanduser(raw_state)) if raw_state else None
+        try:
+            vault = _resolve_vault()
+            result = attach_svg(vault, args.path, Path(args.svg), state_dir=state_dir)
+        except VaultSafetyError as exc:
+            print(f"tf-refinery note attach: {exc}", file=sys.stderr)
+            return 3
+        except (RegistryError, VaultInputError) as exc:
+            print(f"tf-refinery note attach: {exc}", file=sys.stderr)
+            return 2
+        except (VaultConflictError, OSError) as exc:
+            print(f"tf-refinery note attach: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(result, indent=2, ensure_ascii=True))
+        return 0
     pending = {
-        ("note", "write"): "M2.T5",
-        ("note", "attach"): "M2.T5",
         ("distill", None): "M2.T6",
     }
     subcmd = getattr(args, "collect_command", None) or getattr(args, "note_command", None)
