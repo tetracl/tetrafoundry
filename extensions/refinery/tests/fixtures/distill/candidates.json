@@ -1,0 +1,109 @@
+{
+  "schema": "refinery.candidates/1",
+  "candidates": [
+    {
+      "id": "c-latency",
+      "text": "Latency dropped by 12.0 ms on the main benchmark.",
+      "affects": ["performance"],
+      "changes_decision": "yes",
+      "effect_key": "latency_drop_ms",
+      "evidence": ["fact:latency_drop_ms"]
+    },
+    {
+      "id": "c-unclear",
+      "text": "Minor gain of 0.6 may help secondary workloads.",
+      "affects": ["performance"],
+      "changes_decision": "unclear",
+      "effect_key": "minor_gain",
+      "evidence": ["fact:minor_gain"]
+    },
+    {
+      "id": "c-bad-evidence",
+      "text": "Unverified speedup claim with missing fact handle.",
+      "affects": ["performance"],
+      "changes_decision": "yes",
+      "effect_key": "speedup.n2048",
+      "evidence": ["fact:nonexistent"]
+    },
+    {
+      "id": "c-speedup",
+      "text": "Sparse LU solver achieved 2.1x speedup at n=2048.",
+      "affects": ["performance"],
+      "changes_decision": "yes",
+      "effect_key": "speedup.n2048",
+      "evidence": ["fact:speedup.n2048"]
+    },
+    {
+      "id": "c-empty-affects",
+      "text": "Internal formatting tweak with no affected area.",
+      "affects": [],
+      "changes_decision": "yes",
+      "effect_key": "speedup.n2048",
+      "evidence": ["fact:speedup.n2048"]
+    },
+    {
+      "id": "c-qualitative",
+      "text": "Default solver selection changed for dense matrices.",
+      "affects": ["api"],
+      "changes_decision": "yes",
+      "effect_key": null,
+      "evidence": ["fact:speedup.n2048"]
+    },
+    {
+      "id": "c-cache",
+      "text": "Cache hit rate increased by 0.9.",
+      "affects": ["performance"],
+      "changes_decision": "yes",
+      "effect_key": "cache_hit_gain",
+      "evidence": ["fact:cache_hit_gain"]
+    },
+    {
+      "id": "c-exact",
+      "text": "Three previously failing regression cases now pass deterministically.",
+      "affects": ["correctness"],
+      "changes_decision": "yes",
+      "effect_key": "exact_pass_gain",
+      "evidence": ["fact:exact_pass_gain"]
+    },
+    {
+      "id": "c-jitter",
+      "text": "Small 0.02 delta is below measurement noise.",
+      "affects": ["performance"],
+      "changes_decision": "yes",
+      "effect_key": "jitter_delta",
+      "evidence": ["fact:jitter_delta"]
+    },
+    {
+      "id": "c-memory",
+      "text": "Peak memory dropped by 14.8% during factorisation.",
+      "affects": ["memory"],
+      "changes_decision": "yes",
+      "effect_key": "memory_reduction_pct",
+      "evidence": ["fact:memory_reduction_pct"]
+    },
+    {
+      "id": "c-no-evidence",
+      "text": "Claim missing all evidence handles.",
+      "affects": ["performance"],
+      "changes_decision": "yes",
+      "effect_key": "speedup.n2048",
+      "evidence": []
+    },
+    {
+      "id": "c-routine",
+      "text": "Routine helper sped up by 4.0x without changing user decisions.",
+      "affects": ["performance"],
+      "changes_decision": "no",
+      "effect_key": "routine_speedup",
+      "evidence": ["fact:routine_speedup"]
+    },
+    {
+      "id": "c-throughput",
+      "text": "Batch throughput improved by 1.6x under steady load.",
+      "affects": ["performance"],
+      "changes_decision": "yes",
+      "effect_key": "throughput_gain",
+      "evidence": ["fact:throughput_gain"]
+    }
+  ]
+}

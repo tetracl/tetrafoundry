@@ -17,6 +17,7 @@ from refinery.claims import (
     load_records,
 )
 from refinery.collect import CollectorError, CollectorInputError, collect_github
+from refinery.distill import DistillInputError, distill_candidates, load_candidates
 from refinery.registry import RegistryError, load_projects
 from refinery.summary import parse_summary
 from refinery.vault import (
@@ -67,6 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_dist = subparsers.add_parser("distill", help="Route candidates into main, appendix, dropped.")
     p_dist.add_argument("candidates", help="Path to a refinery.candidates/1 JSON file.")
     p_dist.add_argument("--facts", action="extend", nargs="+", required=True, help="Fact files.")
+    p_dist.add_argument("--records", default=None, help="Optional refinery.records/1 file.")
     return parser
 
 
@@ -183,13 +185,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         print(json.dumps(result, indent=2, ensure_ascii=True))
         return 0
-    pending = {
-        ("distill", None): "M2.T6",
-    }
-    subcmd = getattr(args, "collect_command", None) or getattr(args, "note_command", None)
-    task = pending.get((args.command, subcmd))
-    if task is not None:
-        name = f"{args.command} {subcmd}" if subcmd else args.command
-        print(f"tf-refinery {name} is implemented in {task}", file=sys.stderr)
-        return 1
+    if args.command == "distill":
+        candidates_path = Path(args.candidates)
+        try:
+            candidates_doc = load_candidates(candidates_path)
+            fact_pairs = [(load_fact_sheet(Path(p)), Path(p).resolve().parent) for p in args.facts]
+            records = load_records(Path(args.records)) if args.records is not None else None
+            result = distill_candidates(
+                candidates_doc,
+                [sheet for sheet, _ in fact_pairs],
+                records,
+                base_dir=candidates_path.resolve().parent,
+                fact_dirs=fact_pairs,
+            )
+        except (DistillInputError, ClaimsInputError, OSError, UnicodeDecodeError) as exc:
+            print(f"tf-refinery distill: {exc}", file=sys.stderr)
+            return 2
+        except ClaimsToolError as exc:
+            print(f"tf-refinery distill: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(result, indent=2, ensure_ascii=True))
+        return 0
     return 2
