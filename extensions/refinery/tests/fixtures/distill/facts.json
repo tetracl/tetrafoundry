@@ -1,0 +1,34 @@
+{
+  "schema": "refinery.facts/1",
+  "id": "bench-2026-12-10",
+  "project": "example",
+  "created": "2026-12-10T07:00:00Z",
+  "source": "solver-bench",
+  "facts": {
+    "exact_pass_gain": 3,
+    "speedup.n2048": 2.0937,
+    "memory_reduction_pct": 14.8,
+    "throughput_gain": 1.6,
+    "latency_drop_ms": 12.0,
+    "cache_hit_gain": 0.9,
+    "single_run_gain": 1.5,
+    "jitter_delta": 0.02,
+    "routine_speedup": 4.0,
+    "minor_gain": 0.6,
+    "zero_delta": 0.0
+  },
+  "noise": {
+    "exact_pass_gain": 0,
+    "speedup.n2048": 0.04,
+    "memory_reduction_pct": 0.5,
+    "throughput_gain": 0.2,
+    "latency_drop_ms": 3.0,
+    "cache_hit_gain": 0.3,
+    "single_run_gain": null,
+    "jitter_delta": 0.05,
+    "routine_speedup": 0.5,
+    "minor_gain": 0.2,
+    "zero_delta": 0.0
+  },
+  "figures": []
+}

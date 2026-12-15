@@ -1,0 +1,29 @@
+{
+  "schema": "refinery.routing/1",
+  "main": [
+    "c-exact",
+    "c-speedup",
+    "c-memory",
+    "c-throughput",
+    "c-latency"
+  ],
+  "appendix": [
+    "c-routine",
+    "c-cache",
+    "c-unclear"
+  ],
+  "dropped": [
+    "c-bad-evidence",
+    "c-empty-affects",
+    "c-jitter",
+    "c-no-evidence",
+    "c-qualitative"
+  ],
+  "reasons": {
+    "c-bad-evidence": "unresolved evidence: fact:nonexistent",
+    "c-empty-affects": "empty affects",
+    "c-jitter": "appendix capacity exceeded",
+    "c-no-evidence": "no evidence",
+    "c-qualitative": "appendix capacity exceeded"
+  }
+}
