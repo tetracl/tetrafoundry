@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -151,50 +153,104 @@ def _attach(vault: Path, state_dir: Path, rel: str, svg: Path) -> subprocess.Com
     )
 
 
-def test_note_write_multi_region_append_versions_and_empty_body(tmp_path: Path) -> None:
-    """Writing into existing notes preserves bytes, isolates regions, and increments versions."""
+def test_note_write_regions_strict_existing_sha256_and_feedback_fields(tmp_path: Path) -> None:
+    """New/multi-region notes verify SHA-256 and exact feedback; missing regions exit 3."""
     vault, state_dir = tmp_path / "vault", tmp_path / "state"
-    note = vault / "Refinery" / "Digests" / "multi.md"
-    note.parent.mkdir(parents=True)
-    header = b"# Personal Header\r\nUntouched prose"
-    note.write_bytes(header)
+    ref_dir = vault / "Refinery"
+    (ref_dir / "Digests").mkdir(parents=True)
 
+    # New note creation verifies SHA-256[:12] and handles missing trailing newline.
     r1 = refinery_vault.write_note(
-        vault, "Digests/multi.md", "summary", "Alpha", state_dir=state_dir
+        vault, "Digests/exact.md", "summary", "Alpha", state_dir=state_dir
     )
-    assert r1["schema"] == "refinery.write/1" and r1["path"] == "Digests/multi.md"
-    assert r1["region"] == "summary" and r1["version"] == 1 and len(r1["sha"]) == 12
-    assert r1["created"] is False and r1["edited"] is False
-    assert note.read_bytes().startswith(header + b"\n<!-- refinery:begin summary v1 ")
+    expected_sha1 = hashlib.sha256(b"Alpha\n").hexdigest()[:12]
+    assert r1 == {
+        "schema": "refinery.write/1",
+        "path": "Digests/exact.md",
+        "region": "summary",
+        "version": 1,
+        "sha": expected_sha1,
+        "created": True,
+        "edited": False,
+    }
+    note = ref_dir / "Digests" / "exact.md"
+    assert f"<!-- refinery:begin summary v1 sha={expected_sha1} -->\n" in note.read_text("utf-8")
 
-    r2 = refinery_vault.write_note(vault, "Digests/multi.md", "details", "", state_dir=state_dir)
-    assert r2["region"] == "details" and r2["version"] == 1 and r2["edited"] is False
+    # Exact feedback item verification (id, target, kind, text, source, status).
+    note.write_text(note.read_text("utf-8").replace("Alpha", "Hand edited"), encoding="utf-8")
+    r2 = refinery_vault.write_note(vault, "Digests/exact.md", "summary", "", state_dir=state_dir)
+    assert r2["version"] == 2 and r2["edited"] is True
+    assert r2["sha"] == hashlib.sha256(b"").hexdigest()[:12]
+    items = refinery_vault.load_feedback_items(state_dir)
+    assert len(items) == 1
+    item = items[0]
+    assert item["id"].startswith("edit-") and len(item["id"]) == len("edit-") + 12
+    assert item["target"] == "Refinery/Digests/exact.md#summary"
+    assert item["kind"] == "style" and item["text"] == "Hand edited\n"
+    assert item["source"] == "edit" and item["status"] == "open"
+
+    # Empty body round-trips without triggering edited: true.
     r3 = refinery_vault.write_note(
-        vault, "Digests/multi.md", "summary", "Beta\n", state_dir=state_dir
+        vault, "Digests/exact.md", "summary", "Gamma\n", state_dir=state_dir
     )
-    assert r3["version"] == 2 and r3["edited"] is False
-    r4 = refinery_vault.write_note(
-        vault, "Digests/multi.md", "details", "Detail body.\n", state_dir=state_dir
+    assert r3["version"] == 3 and r3["edited"] is False
+
+    # Multi-region note updates only the requested region and leaves sibling regions verbatim.
+    multi = ref_dir / "Digests" / "multi.md"
+    sha_a = hashlib.sha256(b"Body A\n").hexdigest()[:12]
+    sha_b = hashlib.sha256(b"Body B\n").hexdigest()[:12]
+    reg_a = f"<!-- refinery:begin summary v1 sha={sha_a} -->\nBody A\n<!-- refinery:end summary -->"
+    reg_b = f"<!-- refinery:begin details v1 sha={sha_b} -->\nBody B\n<!-- refinery:end details -->"
+    multi.write_bytes(
+        b"# Header\r\n" + reg_a.encode() + b"\nMiddle prose\r\n" + reg_b.encode() + b"\n"
     )
-    assert r4["version"] == 2 and r4["edited"] is False
-    final = note.read_text(encoding="utf-8")
-    assert "Beta\n" in final and "Detail body.\n" in final and "Alpha" not in final
+    rm = refinery_vault.write_note(
+        vault, "Digests/multi.md", "summary", "New A\n", state_dir=state_dir
+    )
+    assert rm["version"] == 2 and rm["edited"] is False
+    updated = multi.read_bytes()
+    assert b"# Header\r\n" in updated and b"Middle prose\r\n" in updated
+    assert f"<!-- refinery:begin details v1 sha={sha_b} -->\nBody B\n".encode() in updated
+
+    # Existing note without the requested region (or non-.md target) exits 3 without modifying it.
+    plain = ref_dir / "Digests" / "user.md"
+    plain.write_bytes(b"# Personal note\nDo not touch.\n")
+    manual_svg = ref_dir / "manual.svg"
+    manual_svg.write_bytes(b"<svg/>\n")
+    for rel, region in (
+        ("Digests/user.md", "summary"),
+        ("Digests/multi.md", "missing"),
+        ("manual.svg", "summary"),
+        ("notes.txt", "summary"),
+    ):
+        with pytest.raises(refinery_vault.VaultSafetyError):
+            refinery_vault.write_note(vault, rel, region, "X\n", state_dir=state_dir)
+    assert plain.read_bytes() == b"# Personal note\nDo not touch.\n"
+    assert manual_svg.read_bytes() == b"<svg/>\n"
 
 
-def test_note_write_safety_markers_and_input_errors(tmp_path: Path) -> None:
-    """Malformed markers, escaping symlinks, invalid regions, and marker injection fail cleanly."""
+def test_note_write_safety_markers_state_dir_and_input_errors(tmp_path: Path) -> None:
+    """Escaping paths, vault state dirs, crossed/long markers, and bad UTF-8 fail cleanly."""
     vault, state_dir = tmp_path / "vault", tmp_path / "state"
     ref_dir = vault / "Refinery"
     ref_dir.mkdir(parents=True)
 
-    # Dangling symlink escaping Refinery/ and symlink loop both exit 3.
+    # Dangling symlink, loop, root, and trailing-slash escapes all exit 3 with vault unchanged.
     (ref_dir / "dangling.md").symlink_to("../NeverCreated.md")
     (ref_dir / "loop_a.md").symlink_to("loop_b.md")
     (ref_dir / "loop_b.md").symlink_to("loop_a.md")
     before = _snapshot(vault)
-    for bad in ("dangling.md", "loop_a.md", ".", "sub/.."):
+    for bad in ("dangling.md", "loop_a.md", ".", "sub/..", "../Private/", f"{vault}/"):
         with pytest.raises(refinery_vault.VaultSafetyError):
             refinery_vault.write_note(vault, bad, "body", "x\n", state_dir=state_dir)
+    assert _snapshot(vault) == before
+
+    # State dir inside the vault (directly or via symlink) exits 3 with vault unchanged.
+    sym_state = tmp_path / "sym_state"
+    sym_state.symlink_to(vault / "Private", target_is_directory=True)
+    for bad_state in (vault / "Private", ref_dir / ".state", sym_state):
+        with pytest.raises(refinery_vault.VaultSafetyError):
+            refinery_vault.write_note(vault, "a.md", "body", "x\n", state_dir=bad_state)
     assert _snapshot(vault) == before
 
     # Vault whose Refinery/ itself is a symlink redirects outside Refinery/ -> exit 3.
@@ -204,12 +260,19 @@ def test_note_write_safety_markers_and_input_errors(tmp_path: Path) -> None:
     with pytest.raises(refinery_vault.VaultSafetyError):
         refinery_vault.write_note(sym_vault, "a.md", "body", "x\n", state_dir=state_dir)
 
-    # Malformed / unmatched / duplicate markers in an existing note -> exit 3, file unchanged.
+    # Malformed, crossed, nested, duplicate, and 4301-digit version markers -> exit 3.
     note = ref_dir / "broken.md"
+    huge_v = "9" * 4301
     for bad_text in (
         "<!-- refinery:begin body v1 sha=0123456789ab -->\nOnly begin.\n",
         "Only end.\n<!-- refinery:end body -->\n",
         "<!-- refinery:begin body v1 sha=bad -->\nBad sha.\n<!-- refinery:end body -->\n",
+        f"<!-- refinery:begin body v{huge_v} sha=0123456789ab -->\nX\n<!-- refinery:end body -->\n",
+        (
+            "<!-- refinery:begin body v1 sha=0123456789ab -->\n"
+            "<!-- refinery:begin other v1 sha=0123456789ab -->\n"
+            "<!-- refinery:end body -->\n<!-- refinery:end other -->\n"
+        ),
         (
             "<!-- refinery:begin body v1 sha=0123456789ab -->\nA\n<!-- refinery:end body -->\n"
             "<!-- refinery:begin body v1 sha=0123456789ab -->\nB\n<!-- refinery:end body -->\n"
@@ -220,6 +283,18 @@ def test_note_write_safety_markers_and_input_errors(tmp_path: Path) -> None:
             refinery_vault.write_note(vault, "broken.md", "body", "new\n", state_dir=state_dir)
         assert note.read_text(encoding="utf-8") == bad_text
 
+    # Non-UTF-8 bytes in an edited region refuse rewrite (exit 3) and leave note untouched.
+    raw_bad = (
+        b"<!-- refinery:begin body v1 sha=0123456789ab -->\n"
+        b"Bad bytes \x80\xff\n"
+        b"<!-- refinery:end body -->\n"
+    )
+    note.write_bytes(raw_bad)
+    with pytest.raises(refinery_vault.VaultSafetyError):
+        refinery_vault.write_note(vault, "broken.md", "body", "new\n", state_dir=state_dir)
+    assert note.read_bytes() == raw_bad
+    assert refinery_vault.load_feedback_items(state_dir) == []
+
     # Invalid region names and marker injection in content -> exit 2 (VaultInputError).
     with pytest.raises(refinery_vault.VaultInputError):
         refinery_vault.write_note(vault, "ok.md", "bad name", "x\n", state_dir=state_dir)
@@ -229,8 +304,10 @@ def test_note_write_safety_markers_and_input_errors(tmp_path: Path) -> None:
         )
 
 
-def test_note_write_concurrent_races_and_conflict_patterns(tmp_path: Path) -> None:
-    """Concurrent create/delete/conflict-copy abort cleanly without recording bogus feedback."""
+def test_note_write_concurrent_races_dir_swap_and_feedback_locking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Concurrent writes, dir swaps, mid-persistence edits, and parallel feedback are safe."""
     vault, state_dir = tmp_path / "vault", tmp_path / "state"
     (vault / "Refinery").mkdir(parents=True)
 
@@ -257,19 +334,64 @@ def test_note_write_concurrent_races_and_conflict_patterns(tmp_path: Path) -> No
         )
     assert (vault / "Refinery" / "fresh.md").read_text(encoding="utf-8") == "User created first.\n"
 
-    # Edited region + concurrent modification during before_write does NOT persist feedback.
-    note = vault / "Refinery" / "example.md"
-    note.write_text(note.read_text(encoding="utf-8").replace("V1.", "User edit."), encoding="utf-8")
-    with pytest.raises(refinery_vault.VaultConflictError):
+    # Directory swapped with escaping symlink during before_write exits 3 with outside untouched.
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    sub = vault / "Refinery" / "sub"
+    refinery_vault.write_note(vault, "sub/doc.md", "summary", "Base.\n", state_dir=state_dir)
+
+    def _swap_dir(target: Path) -> None:
+        target.unlink()
+        sub.rmdir()
+        sub.symlink_to(outside_dir, target_is_directory=True)
+
+    with pytest.raises(refinery_vault.VaultSafetyError):
         refinery_vault.write_note(
-            vault,
-            "example.md",
-            "summary",
-            "V2.\n",
-            state_dir=state_dir,
-            before_write=lambda p: p.unlink(),
+            vault, "sub/doc.md", "summary", "Next.\n", state_dir=state_dir, before_write=_swap_dir
         )
-    assert refinery_vault.load_feedback_items(state_dir) == []
+    assert list(outside_dir.iterdir()) == []
+    sub.unlink()
+
+    # Edit occurring DURING feedback persistence is detected before commit and not overwritten.
+    note = vault / "Refinery" / "example.md"
+    note.write_text(note.read_text("utf-8").replace("V1.", "Edit one."), encoding="utf-8")
+    mid_edit = note.read_bytes() + b"\nEdit during persistence.\n"
+    real_append = refinery_vault._append_feedback_item
+
+    def _mutate_during_persist(sd: Path, item: dict[str, Any]) -> None:
+        real_append(sd, item)
+        note.write_bytes(mid_edit)
+
+    monkeypatch.setattr(refinery_vault, "_append_feedback_item", _mutate_during_persist)
+    with pytest.raises(refinery_vault.VaultConflictError):
+        refinery_vault.write_note(vault, "example.md", "summary", "V2.\n", state_dir=state_dir)
+    assert note.read_bytes() == mid_edit
+    monkeypatch.undo()
+
+    # Parallel edits to distinct notes sharing one state_dir preserve every feedback item.
+    par_state = tmp_path / "par_state"
+    for idx in range(6):
+        refinery_vault.write_note(
+            vault, f"p{idx}.md", "body", f"Orig {idx}.\n", state_dir=par_state
+        )
+        p = vault / "Refinery" / f"p{idx}.md"
+        p.write_text(p.read_text("utf-8").replace(f"Orig {idx}.", f"User {idx}."), encoding="utf-8")
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futs = [
+            pool.submit(
+                refinery_vault.write_note,
+                vault,
+                f"p{i}.md",
+                "body",
+                f"New {i}.\n",
+                state_dir=par_state,
+            )
+            for i in range(6)
+        ]
+        assert all(f.result()["edited"] is True for f in futs)
+    texts = {i["text"] for i in refinery_vault.load_feedback_items(par_state)}
+    assert texts == {f"User {i}.\n" for i in range(6)}
 
 
 def test_note_attach_svg_ownership_safety_and_races(tmp_path: Path) -> None:
@@ -280,13 +402,19 @@ def test_note_attach_svg_ownership_safety_and_races(tmp_path: Path) -> None:
     svg1.write_text('<svg xmlns="http://www.w3.org/2000/svg"><rect width="10"/></svg>\n', "utf-8")
     svg2.write_text('<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>\n', "utf-8")
 
-    # Initial attach succeeds and stores hash in state_dir, not in the vault.
+    # Initial attach succeeds and matches independently computed SHA-256.
     p1 = _attach(vault, state_dir, "example/overview.svg", svg1)
     assert p1.returncode == 0, p1.stderr
     r1 = json.loads(p1.stdout)
-    assert r1["schema"] == "refinery.write/1" and r1["path"] == "example/overview.svg"
-    assert r1["region"] is None and r1["version"] is None and len(r1["sha"]) == 64
-    assert r1["created"] is True and r1["edited"] is False
+    assert r1 == {
+        "schema": "refinery.write/1",
+        "path": "example/overview.svg",
+        "region": None,
+        "version": None,
+        "sha": hashlib.sha256(svg1.read_bytes()).hexdigest(),
+        "created": True,
+        "edited": False,
+    }
     target = vault / "Refinery" / "example" / "overview.svg"
     assert target.read_bytes() == svg1.read_bytes()
     assert [p.name for p in (vault / "Refinery").rglob("*") if p.is_file()] == ["overview.svg"]
@@ -295,7 +423,7 @@ def test_note_attach_svg_ownership_safety_and_races(tmp_path: Path) -> None:
     p2 = _attach(vault, state_dir, "example/overview.svg", svg2)
     assert p2.returncode == 0, p2.stderr
     r2 = json.loads(p2.stdout)
-    assert r2["created"] is False and r2["sha"] != r1["sha"]
+    assert r2["created"] is False and r2["sha"] == hashlib.sha256(svg2.read_bytes()).hexdigest()
     assert target.read_bytes() == svg2.read_bytes()
 
     # Modifying the owned SVG externally causes exit 3 on next attach.
@@ -304,22 +432,27 @@ def test_note_attach_svg_ownership_safety_and_races(tmp_path: Path) -> None:
     p3 = _attach(vault, state_dir, "example/overview.svg", svg1)
     assert p3.returncode == 3 and target.read_bytes() == modified
 
-    # Pre-existing unowned SVG, non-.svg target, and outside-Refinery path all exit 3.
+    # Pre-existing unowned SVG, non-.svg target, outside path, and in-vault state dir exit 3.
     manual = vault / "Refinery" / "manual.svg"
     manual.write_bytes(svg1.read_bytes())
     snap = _snapshot(vault)
     for bad_rel in ("manual.svg", "example/note.md", "example/img.png", "../escape.svg"):
         proc = _attach(vault, state_dir, bad_rel, svg2)
         assert proc.returncode == 3 and proc.stdout == "" and _snapshot(vault) == snap
+    with pytest.raises(refinery_vault.VaultSafetyError):
+        refinery_vault.attach_svg(vault, "example/a.svg", svg1, state_dir=vault / "Private")
+    assert _snapshot(vault) == snap
 
-    # Non-.svg source, non-SVG XML, and entity declarations exit 2.
+    # Non-.svg source, non-SVG XML, wrong XML namespace, and entity declarations exit 2.
     bad_png = tmp_path / "img.png"
     bad_png.write_bytes(b"\x89PNG\r\n")
     bad_xml = tmp_path / "not_svg.svg"
     bad_xml.write_text("<html><body>nope</body></html>", encoding="utf-8")
+    bad_ns = tmp_path / "wrong_ns.svg"
+    bad_ns.write_text('<svg xmlns="urn:example"/>', encoding="utf-8")
     xxe_svg = tmp_path / "xxe.svg"
     xxe_svg.write_text('<!DOCTYPE svg [<!ENTITY x "y">]><svg>&x;</svg>', encoding="utf-8")
-    for bad_src in (tmp_path / "missing.svg", bad_png, bad_xml, xxe_svg):
+    for bad_src in (tmp_path / "missing.svg", bad_png, bad_xml, bad_ns, xxe_svg):
         proc = _attach(vault, state_dir, "example/fresh.svg", bad_src)
         assert proc.returncode == 2 and proc.stdout == "" and _snapshot(vault) == snap
 
@@ -336,6 +469,20 @@ def test_note_attach_svg_ownership_safety_and_races(tmp_path: Path) -> None:
             before_write=lambda p: p.write_bytes(raced),
         )
     assert race_target.read_bytes() == raced
+
+    # Parallel attachments to distinct paths preserve all ownership records in attachments.json.
+    par_state = tmp_path / "par_attach_state"
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futs = [
+            pool.submit(
+                refinery_vault.attach_svg, vault, f"par/f{i}.svg", svg1, state_dir=par_state
+            )
+            for i in range(6)
+        ]
+        assert all(f.result()["created"] is True for f in futs)
+    for i in range(6):
+        res = refinery_vault.attach_svg(vault, f"par/f{i}.svg", svg2, state_dir=par_state)
+        assert res["created"] is False
 
 
 def test_state_dir_xdg_fallback_and_missing_vault_cli(
