@@ -563,7 +563,9 @@ def _valid_summary(obj: Any) -> bool:
         and all(
             isinstance(p, dict)
             and set(p) == {"section", "kind"}
+            and isinstance(p["section"], str)
             and p["section"] in _SUMMARY_SECTIONS
+            and isinstance(p["kind"], str)
             and p["kind"] in {"missing", "empty", "too_long"}
             for p in probs
         )
@@ -588,6 +590,7 @@ def _valid_issue_cache_entry(e: Any) -> bool:
             isinstance(b, dict)
             and set(b) == {"number", "state", "same_repo"}
             and _is_int(b["number"])
+            and isinstance(b["state"], str)
             and b["state"] in {"open", "closed"}
             and isinstance(b["same_repo"], bool)
             for b in bs
@@ -627,7 +630,9 @@ def _valid_pr_cache_entry(e: Any) -> bool:
                 isinstance(f, dict)
                 and set(f) == {"id", "severity", "status"}
                 and isinstance(f["id"], str)
+                and isinstance(f["severity"], str)
                 and f["severity"] in _SEVERITIES
+                and isinstance(f["status"], str)
                 and f["status"] in _FINDING_STATUSES
                 for f in r["findings"]
             )

@@ -493,6 +493,29 @@ def test_note_write_concurrent_races_dir_swap_and_feedback_locking(
     assert sino.read_bytes() == sino_bytes
     monkeypatch.undo()
 
+    # In-place edit (same inode) after final read is detected via size/mtime metadata (GR7).
+    refinery_vault.write_note(vault, "inplace.md", "summary", "Inplace1.\n", state_dir=state_dir)
+    ip_note = vault / "Refinery" / "inplace.md"
+    ip_calls = 0
+
+    def _inplace_after_final_read(pfd: int, fname: str) -> Any:
+        nonlocal ip_calls
+        snap = real_read_fd(pfd, fname)
+        if fname == "inplace.md":
+            ip_calls += 1
+            if ip_calls == 3:
+                with ip_note.open("ab") as fh:
+                    fh.write(b"in-place edit\n")
+        return snap
+
+    monkeypatch.setattr(refinery_vault, "_read_regular_file_fd", _inplace_after_final_read)
+    with pytest.raises(refinery_vault.VaultConflictError):
+        refinery_vault.write_note(
+            vault, "inplace.md", "summary", "Inplace2.\n", state_dir=state_dir
+        )
+    assert ip_note.read_bytes().endswith(b"in-place edit\n")
+    monkeypatch.undo()
+
     # Parallel edits to distinct notes sharing one state_dir preserve every feedback item.
     par_state = tmp_path / "par_state"
     for idx in range(6):
@@ -519,7 +542,9 @@ def test_note_write_concurrent_races_dir_swap_and_feedback_locking(
     assert texts == {f"User {i}.\n" for i in range(6)}
 
 
-def test_note_attach_svg_ownership_safety_and_races(tmp_path: Path) -> None:
+def test_note_attach_svg_ownership_safety_and_races(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """note attach enforces .svg-only, Refinery/ containment, hash ownership, and race safety."""
     vault, state_dir = tmp_path / "vault", tmp_path / "state"
     (vault / "Refinery").mkdir(parents=True)
@@ -627,6 +652,52 @@ def test_note_attach_svg_ownership_safety_and_races(tmp_path: Path) -> None:
     for i in range(6):
         res = refinery_vault.attach_svg(vault, f"par/f{i}.svg", svg2, state_dir=par_state)
         assert res["created"] is False
+
+    # Ownership deleted or changed before target lock is caught under the lock (GR8/GA14).
+    own_state = tmp_path / "own_state"
+    refinery_vault.attach_svg(vault, "example/owned.svg", svg1, state_dir=own_state)
+    owned_svg = vault / "Refinery" / "example" / "owned.svg"
+    with pytest.raises(refinery_vault.VaultSafetyError):
+        refinery_vault.attach_svg(
+            vault,
+            "example/owned.svg",
+            svg2,
+            state_dir=own_state,
+            before_write=lambda _p: (own_state / "attachments.json").write_text("{}", "utf-8"),
+        )
+    assert owned_svg.read_bytes() == svg1.read_bytes()
+
+    # Index-write failure before commit leaves vault SVG untouched; commit failure rolls back index.
+    fail_state = tmp_path / "fail_state"
+    refinery_vault.attach_svg(vault, "example/atomic.svg", svg1, state_dir=fail_state)
+    atomic_svg = vault / "Refinery" / "example" / "atomic.svg"
+    orig_index = (fail_state / "attachments.json").read_text("utf-8")
+
+    def _boom_set(*_a: Any, **_kw: Any) -> bool:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(refinery_vault, "_set_attachment_hash", _boom_set)
+    with pytest.raises(OSError, match="disk full"):
+        refinery_vault.attach_svg(vault, "example/atomic.svg", svg2, state_dir=fail_state)
+    assert atomic_svg.read_bytes() == svg1.read_bytes()
+    assert (fail_state / "attachments.json").read_text("utf-8") == orig_index
+    monkeypatch.undo()
+
+    # Concurrent edit during index write triggers conflict and rolls back attachments.json.
+    real_set_hash = refinery_vault._set_attachment_hash
+    raced_svg = b"<svg><!-- changed during index write --></svg>"
+
+    def _mutate_during_set_hash(sd: Path, key: str, sha: str, **kw: Any) -> bool:
+        ok = real_set_hash(sd, key, sha, **kw)
+        atomic_svg.write_bytes(raced_svg)
+        return ok
+
+    monkeypatch.setattr(refinery_vault, "_set_attachment_hash", _mutate_during_set_hash)
+    with pytest.raises(refinery_vault.VaultConflictError):
+        refinery_vault.attach_svg(vault, "example/atomic.svg", svg2, state_dir=fail_state)
+    assert atomic_svg.read_bytes() == raced_svg
+    assert (fail_state / "attachments.json").read_text("utf-8") == orig_index
+    monkeypatch.undo()
 
 
 def test_state_dir_xdg_fallback_and_missing_vault_cli(

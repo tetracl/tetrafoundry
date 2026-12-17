@@ -272,6 +272,30 @@ def test_agent_session_footer_stripped() -> None:
     assert fenced_res["problems"] == []
 
 
+def test_agent_session_footer_drops_trailing_attribution_adr_0002() -> None:
+    """ADR-0002: standalone footer closes the active K1 section, excluding trailing attribution."""
+    trailing = f"None.\n\n{AGENT_SESSION_FOOTER}\n\nGenerated with Example Tool\n"
+    res = parse_summary(_summary(issues=trailing))
+    assert res["sections"]["issues"] == "None."
+    assert res["problems"] == []
+
+    empty_trailing = f"\n{AGENT_SESSION_FOOTER}\nCo-Authored-By: Tool <tool@example.invalid>\n"
+    empty_res = parse_summary(_summary(issues=empty_trailing))
+    assert empty_res["sections"]["issues"] == ""
+    assert empty_res["problems"] == [{"section": "issues", "kind": "empty"}]
+
+    exact_600 = "x" * MAX_SECTION_CHARS
+    boundary = f"{exact_600}\n\n{AGENT_SESSION_FOOTER}\nTrailing signature line.\n"
+    boundary_res = parse_summary(_summary(issues=boundary))
+    assert boundary_res["sections"]["issues"] == exact_600
+    assert boundary_res["problems"] == []
+
+    fenced = f"```\n{AGENT_SESSION_FOOTER}\nkept inside fence\n```"
+    fenced_res = parse_summary(_summary(issues=fenced))
+    assert "kept inside fence" in (fenced_res["sections"]["issues"] or "")
+    assert fenced_res["problems"] == []
+
+
 def test_duplicate_heading_keeps_first_and_closes_section() -> None:
     result = parse_summary("## What was achieved\nFirst body.\n\n" + _summary(achieved="Second."))
     assert result["sections"] == {
