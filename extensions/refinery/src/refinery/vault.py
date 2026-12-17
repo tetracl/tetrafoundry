@@ -189,13 +189,28 @@ def _file_lock(
         os.close(dir_fd)
 
 
+def _canonical_dir_path(path: Path) -> Path:
+    """Return the kernel-canonical on-disk directory path (resolving case aliases on macOS)."""
+    resolved = path.resolve(strict=True)
+    f_getpath = getattr(fcntl, "F_GETPATH", None)
+    if f_getpath is not None:
+        fd = os.open(resolved, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            raw = fcntl.fcntl(fd, f_getpath, b"\x00" * 1024).split(b"\x00", 1)[0]
+            if raw:
+                return Path(os.fsdecode(raw))
+        finally:
+            os.close(fd)
+    return resolved
+
+
 def _resolve_vault_and_refinery_root(vault: Path) -> tuple[Path, Path]:
     """Validate ``vault`` and verify ``<vault>/Refinery`` does not redirect via symlink."""
     vault_path = Path(os.path.expanduser(str(vault)))
     if not vault_path.exists() or not vault_path.is_dir():
         raise VaultInputError("vault directory does not exist")
     try:
-        vault_root = vault_path.resolve(strict=True)
+        vault_root = _canonical_dir_path(vault_path)
     except (OSError, RuntimeError) as exc:
         raise VaultSafetyError("vault path could not be resolved safely") from exc
 
@@ -206,8 +221,15 @@ def _resolve_vault_and_refinery_root(vault: Path) -> tuple[Path, Path]:
         raise VaultSafetyError("Refinery root could not be resolved safely") from exc
     if refinery_root != refinery_raw:
         raise VaultSafetyError("Refinery root must not redirect via symlink")
-    if refinery_root.exists() and not refinery_root.is_dir():
-        raise VaultSafetyError("Refinery path is not a directory")
+    if refinery_root.exists():
+        if not refinery_root.is_dir():
+            raise VaultSafetyError("Refinery path is not a directory")
+        try:
+            refinery_root = _canonical_dir_path(refinery_root)
+        except (OSError, RuntimeError) as exc:
+            raise VaultSafetyError("Refinery root could not be resolved safely") from exc
+        if refinery_root.parent != vault_root:
+            raise VaultSafetyError("Refinery root must not redirect via symlink")
     return vault_root, refinery_root
 
 
@@ -978,7 +1000,11 @@ def attach_svg(
 def load_feedback_items(
     state_dir: Path | None = None, *, vault: Path | None = None
 ) -> list[dict[str, Any]]:
-    """Load persisted edit-feedback items, optionally filtered to ``vault``."""
+    """Load persisted edit-feedback items scoped to ``vault``, or all items when ``vault=None``.
+
+    Pass ``vault`` for single-vault retrieval (the standard M6 harvest path); omit ``vault``
+    only for cross-vault or legacy inspection of pre-scoping entries.
+    """
     vault_root: Path | None = None
     target_key: str | None = None
     if vault is not None:

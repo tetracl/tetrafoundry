@@ -117,22 +117,21 @@ def _strip_token(value: str) -> str:
     return text
 
 
-def _classify_short_finding(parts: list[str]) -> str | None:
-    """Classify a non-bullet 1-pipe line as ``'pipe'``, ``'headed'``, or ``None``."""
+def _is_recognizable_short_finding(parts: list[str]) -> bool:
+    """Return ``True`` if a non-bullet 1-pipe line is a recognizable malformed finding."""
     if len(parts) == 1:
-        fid = _strip_token(parts[0])
-        return "headed" if _STRUCTURED_FINDING_ID_RE.fullmatch(fid) else None
+        return _STRUCTURED_FINDING_ID_RE.fullmatch(_strip_token(parts[0])) is not None
     if len(parts) != 2:
-        return None
+        return False
     fid = _strip_token(parts[0])
     if not _FINDING_ID_RE.fullmatch(fid):
-        return None
+        return False
     second = re.sub(r"^[`*]+([a-z-]+)[`*]+", r"\1", _strip_token(parts[1]).lower())
-    if _SEVERITY_PREFIX_RE.match(second) or _STATUS_RE.match(second):
-        return "pipe"
-    if _STRUCTURED_FINDING_ID_RE.fullmatch(fid):
-        return "headed"
-    return None
+    return (
+        _SEVERITY_PREFIX_RE.match(second) is not None
+        or _STATUS_RE.match(second) is not None
+        or _STRUCTURED_FINDING_ID_RE.fullmatch(fid) is not None
+    )
 
 
 def _parse_review_lines(body: str) -> tuple[list[dict[str, str]], int, int]:
@@ -153,12 +152,10 @@ def _parse_review_lines(body: str) -> tuple[list[dict[str, str]], int, int]:
         cand = _LIST_PREFIX_RE.sub("", line, count=1).strip().removeprefix("|").removesuffix("|")
         parts = [p.strip() for p in cand.split("|")]
         if not is_bullet and not line.startswith("|") and line.count("|") < 2:
-            short_kind = _classify_short_finding(parts)
-            if short_kind is None:
+            if not _is_recognizable_short_finding(parts):
                 continue
             unparsed += 1
-            if short_kind == "pipe":
-                unparsed_pipe += 1
+            unparsed_pipe += 1
             continue
         if (
             len(parts) >= 2
@@ -708,12 +705,27 @@ def _open_cache_dir_fd(cache_root: Path, *, vault_root: Path, create: bool) -> i
         if vault_id is not None and (cur_st.st_dev, cur_st.st_ino) == vault_id:
             raise OSError(errno.EACCES, "cache directory resolves inside REFINERY_VAULT")
 
+        cur_path = anchor_dir
         for part in pending:
             try:
                 next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
             except FileNotFoundError:
                 if not create:
                     return None
+                # Revalidate cur_fd identity & containment right before mkdir (A2-F12/F2-F10).
+                canon_cur = cur_path.resolve(strict=True)
+                if _is_within_dir(canon_cur, vault_root):
+                    raise OSError(
+                        errno.EACCES, "cache directory resolves inside REFINERY_VAULT"
+                    ) from None
+                verify_cur = os.open(canon_cur, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    if not os.path.sameopenfile(cur_fd, verify_cur):
+                        raise OSError(
+                            errno.EACCES, "cache directory moved before creation"
+                        ) from None
+                finally:
+                    os.close(verify_cur)
                 try:
                     os.mkdir(part, 0o755, dir_fd=cur_fd)
                 except FileExistsError:
@@ -728,6 +740,7 @@ def _open_cache_dir_fd(cache_root: Path, *, vault_root: Path, create: bool) -> i
                 raise
             os.close(cur_fd)
             cur_fd = next_fd
+            cur_path = cur_path / part
 
         canon_gh = (resolved_root / "github").resolve(strict=True)
         if _is_within_dir(canon_gh, vault_root):

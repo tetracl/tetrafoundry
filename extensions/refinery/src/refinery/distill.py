@@ -354,11 +354,17 @@ def distill_candidates(
     base_dir: Path | None = None,
     runs: Collection[str] | None = None,
     fact_dirs: FactDirs = (),
+    _context: EvidenceContext | None = None,
+    _candidates_validated: bool = False,
 ) -> dict[str, Any]:
     """Route candidate points into ``main``, ``appendix``, and ``dropped`` lists."""
-    validated_doc = validate_candidates(candidates_doc)
-    ctx = EvidenceContext.from_inputs(
-        facts, records, base_dir=base_dir, runs=runs, fact_dirs=fact_dirs
+    validated_doc = candidates_doc if _candidates_validated else validate_candidates(candidates_doc)
+    ctx = (
+        _context
+        if _context is not None
+        else EvidenceContext.from_inputs(
+            facts, records, base_dir=base_dir, runs=runs, fact_dirs=fact_dirs
+        )
     )
     merged_facts = _merge_facts(ctx.facts)
     resolve_cache: dict[tuple[str, tuple[str, ...] | None], bool] = {}

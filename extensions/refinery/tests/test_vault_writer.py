@@ -749,6 +749,11 @@ def test_feedback_scoped_by_vault_with_shared_default_state_dir(
     assert set(items_a[0]) == expected_keys and set(items_b[0]) == expected_keys
     assert items_a[0]["text"] == "Same edit.\n" and items_b[0]["text"] == "Same edit.\n"
 
+    # A2-F13: case alias of the same vault directory resolves to the same vault key.
+    upper_a = vault_a.parent / vault_a.name.upper()
+    if upper_a.exists() and os.path.samefile(upper_a, vault_a):
+        assert refinery_vault.load_feedback_items(vault=upper_a) == items_a
+
     # Raw vault filesystem paths must not leak into persisted feedback.jsonl (§3.8).
     raw_store = (xdg / "tetrafoundry-refinery" / "feedback.jsonl").read_text(encoding="utf-8")
     assert str(vault_a) not in raw_store and str(vault_b) not in raw_store

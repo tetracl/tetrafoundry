@@ -163,12 +163,12 @@ def iter_markdown_lines(text: str) -> Iterator[tuple[str, bool, bool]]:
             rest, depth = _strip_blockquotes(line, fence_bq_depth) if fence_bq_depth else (line, 0)
             if depth < fence_bq_depth:
                 fence_char = None
+            elif fence_min_indent > 0 and rest.strip() and _leading_indent(rest) < fence_min_indent:
+                fence_char = None
             elif _is_closing_fence(rest, fence_char, fence_len, max_indent=fence_min_indent + 3):
                 yield line, True, False
                 fence_char = None
                 continue
-            elif fence_min_indent > 0 and rest.strip() and _leading_indent(rest) < fence_min_indent:
-                fence_char = None
             else:
                 yield line, True, False
                 continue

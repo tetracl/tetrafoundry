@@ -767,7 +767,7 @@ def test_collect_github_cache_symlink_anchoring_and_review_parser_hardening(
     import refinery.collect as collect_mod
     from refinery.collect import collect_github, parse_review_comment
 
-    # GA11 + A-F12: list/blockquote fences (incl. 6-space inner fence) must not leak or hide.
+    # GA11 + A-F12 + A2-F10: list/blockquote fences (6-space inner + under-indented next fence).
     fenced_body = (
         "## Review Round 1\n"
         "- ```markdown\n"
@@ -777,6 +777,11 @@ def test_collect_github_cache_symlink_anchoring_and_review_parser_hardening(
         "      ~~~\n"
         "  F8 | blocking | x.py:1 | Inner over-indented fence | confirmed\n"
         "  ~~~\n"
+        "- ~~~markdown\n"
+        "  example inside unclosed list fence\n"
+        "~~~\n"
+        "F7 | blocking | y.py:1 | Top-level fenced after dedent | confirmed\n"
+        "~~~\n"
         "> ```text\n"
         "> F9 | blocking | b.py:2 | Quoted example | confirmed\n"
         "> ```\n"
@@ -786,7 +791,7 @@ def test_collect_github_cache_symlink_anchoring_and_review_parser_hardening(
     assert findings == [{"id": "F1", "severity": "should-fix", "status": "confirmed"}]
     assert unparsed == 0
 
-    # GA11 + A-F13/F-F9: recognizable malformed 1-pipe finding lines count; prose returns 0.
+    # GA11 + A-F13/F-F9 + A2-F11/F2-F12: malformed 1-pipe counts in both headed & unheaded merges.
     malformed_body = (
         "## Review Round 1\n"
         "F1 | blocking\n"
@@ -800,8 +805,12 @@ def test_collect_github_cache_symlink_anchoring_and_review_parser_hardening(
     )
     m_findings, m_unparsed = parse_review_comment(malformed_body)
     assert m_findings == [] and m_unparsed == 6
+    merged_rounds, merged_unparsed = collect_mod._merge_pr_reviews(
+        [{"submittedAt": "2026-12-10T00:00:00Z", "body": "F5 | critical\nF6 |\nfoo | bar\n"}]
+    )
+    assert merged_rounds == [] and merged_unparsed == 2
 
-    # A-F11/F-F10: pre-fix refinery.github_cache/1 entries are invalidated and upgraded to /2.
+    # A-F11/F-F10 + A2-F14: pre-fix v1 cache invalidates PR #11 specifically and upgrades to /2.
     old_cache_dir = tmp_path / "old_cache"
     old_cache_file = old_cache_dir / "github" / "example.json"
     old_cache_file.parent.mkdir(parents=True)
@@ -831,8 +840,15 @@ def test_collect_github_cache_symlink_anchoring_and_review_parser_hardening(
     log_upg = tmp_path / "upg.jsonl"
     upg = _run_cli(tmp_path, "--project", "example", cache_dir=old_cache_dir, log_path=log_upg)
     assert upg.returncode == 0 and upg.stderr == "", upg.stderr
-    assert any(c["kind"] == "detail" for c in _read_calls(log_upg))
-    assert json.loads(old_cache_file.read_text("utf-8"))["schema"] == CACHE_SCHEMA
+    upg_details = [
+        (c["object_type"], c["number"]) for c in _read_calls(log_upg) if c["kind"] == "detail"
+    ]
+    assert ("pull", 11) in upg_details
+    upg_data = json.loads(upg.stdout)
+    assert upg_data["unparsed_review_lines"] != 99
+    pr11 = next(t["pr"] for t in upg_data["tasks"] if t["pr"] and t["pr"]["number"] == 11)
+    assert pr11["summary"]["sections"]["achieved"] != "stale"
+    assert json.loads(old_cache_file.read_text("utf-8"))["schema"] == "refinery.github_cache/2"
 
     # GA6: swapping cache_dir/github to a symlink inside REFINERY_VAULT mid-run must not write
     # into the vault and must warn cleanly while returning valid records.
@@ -910,3 +926,28 @@ def test_collect_github_cache_symlink_anchoring_and_review_parser_hardening(
     assert "warning" in err3.lower() and "cache" in err3.lower()
     assert sorted(p.relative_to(vault_copy) for p in vault_copy.rglob("*")) == before_vault
     assert list((vault_copy / "Private").iterdir()) == []
+
+    # A2-F12/F2-F10: moving the verified anchor into REFINERY_VAULT right before mkdir must not
+    # create any child directory inside the vault.
+    move_parent = tmp_path / "move_parent"
+    move_parent.mkdir()
+    moved_dest = vault_copy / "Private" / "moved_anchor"
+    real_open2 = collect_mod.os.open
+    moved_flag = False
+
+    def _move_before_mkdir(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        nonlocal moved_flag
+        if not moved_flag and path == "nested" and kwargs.get("dir_fd") is not None:
+            moved_flag = True
+            move_parent.rename(moved_dest)
+        return real_open2(path, flags, *args, **kwargs)
+
+    monkeypatch.setenv("PATH", f"{FIXTURES_DIR / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("FAKE_GH_FIXTURES", str(FIXTURES_DIR))
+    monkeypatch.setattr(collect_mod.os, "open", _move_before_mkdir)
+    res4 = collect_github(vault_copy, "example", cache_dir=move_parent / "nested" / "cache")
+    monkeypatch.undo()
+    err4 = capsys.readouterr().err
+    assert res4["schema"] == "refinery.records/1" and moved_flag is True
+    assert "warning" in err4.lower() and "cache" in err4.lower()
+    assert list(moved_dest.iterdir()) == []
