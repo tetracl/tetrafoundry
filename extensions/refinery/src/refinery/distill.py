@@ -171,7 +171,7 @@ def validate_candidates(doc: Any, *, label: str = "candidates") -> dict[str, Any
         if effect_key is not None and (not is_valid_fact_key(effect_key)):
             raise DistillInputError(
                 f"{prefix}.effect_key: expected null or a valid fact key "
-                "[A-Za-z0-9][A-Za-z0-9._/-]{0,127}"
+                "[A-Za-z0-9](?:[A-Za-z0-9._/-]{0,126}[A-Za-z0-9_-])?"
             )
 
         evidence = cand["evidence"]

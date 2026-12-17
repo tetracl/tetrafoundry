@@ -539,16 +539,53 @@ def test_exact_decimal_zero_sci_and_round_half_even(tmp_path: Path) -> None:
         ("-2.6", True),
     ]
 
+    # A-F1/F-F7 (>28-digit exact percentage shift) and A-F2/F-F8 (extreme Decimal exponents).
+    from decimal import Decimal
+
+    hi_prec_facts = [
+        {
+            **loaded,
+            "facts": {
+                "exact_ratio": Decimal("0.012345678901234567890123456789"),
+                "one": Decimal("1"),
+                "huge_exp": Decimal("1e1000000"),
+                "tiny_exp2": Decimal("1e-1000000"),
+            },
+        }
+    ]
+    hi_res = check_claims(
+        "Checks: 1.2345678901234567890123456789%, 100.00000000000000000000000001%, "
+        "1e1000000, 1e-1000000.",
+        hi_prec_facts,
+    )["claims"]
+    assert [(c["text"], c["resolved"]) for c in hi_res] == [
+        ("1.2345678901234567890123456789%", True),
+        ("100.00000000000000000000000001%", False),
+        ("1e1000000", True),
+        ("1e-1000000", True),
+    ]
+    rounded_ratio_facts = [
+        {**loaded, "facts": {"rounded_ratio": Decimal("0.01234567890123456789012345679")}}
+    ]
+    assert (
+        check_claims("1.2345678901234567890123456789%.", rounded_ratio_facts)["claims"][0][
+            "resolved"
+        ]
+        is False
+    )
+
 
 def test_contextual_year_url_sentence_wrap_fact_grammar_and_multicommit(tmp_path: Path) -> None:
     """GR3 years, GR4/GA3/GA7 sentences & URLs, GR5/GA9 fact keys, and GA8 multi-commit files."""
     facts = [_sample_facts()]
 
-    # GR3: scientific quantities in 1900-2099 must not be masked or truncated as years.
+    # GR3 + A-F3/A-F4/F-F5: quantities & ranges in 1900-2099 checked; temporal years masked.
     qty_draft = (
         "The mesh grew by 2048 cells and increased by 2048.5 units.\n"
-        "Converged in 2048 iterations and fits in 2048 bytes.\n"
+        "The mesh grew by 2048.\n"
+        "Converged in 2048 to 4096 iterations and fits in 2048 bytes.\n"
         "Ran in 2026. Since 2024, performance held steady.\n"
+        "We shipped by 2026. The project ran from 2024 until 2026.\n"
     )
     qty_claims = check_claims(qty_draft, facts)["claims"]
     assert [(c["text"], c["resolved"]) for c in qty_claims] == [
@@ -556,11 +593,14 @@ def test_contextual_year_url_sentence_wrap_fact_grammar_and_multicommit(tmp_path
         ("2048.5", False),
         ("2048", False),
         ("2048", False),
+        ("4096", False),
+        ("2048", False),
     ]
 
-    # GR4/GA7: URL masking preserves sentence-ending punctuation; wrapped numbers keep sentence.
+    # GR4/GA7/F-F6: URL masking preserves punctuation (including before **); wrapped numbers stay.
     sent_draft = (
         "The solver is faster at https://example.com. Speedup is 2.1x.\n\n"
+        "**The solver is faster at https://example.org.** Speedup is 2.1x.\n\n"
         "The solver is faster\n"
         "2.1x\n"
         "on the benchmark.\n"
@@ -568,19 +608,30 @@ def test_contextual_year_url_sentence_wrap_fact_grammar_and_multicommit(tmp_path
     comps = [c for c in check_claims(sent_draft, facts)["claims"] if c["kind"] == "comparison"]
     assert [(c["text"], c["resolved"]) for c in comps] == [
         ("faster", False),
+        ("faster", False),
         ("faster", True),
     ]
 
-    # GR5/GA9: invalid fact keys rejected at load/validate and never prefix-match in drafts.
-    for bad_key in ("k+extra", "time:avg", ".leading"):
+    # GR5/GA9/A-F5/A-F6/A-F7/A-F9: invalid fact keys (incl. trailing . and *), compact tables,
+    # and §3.8 redaction of secret-bearing unresolved handles in claim output.
+    for bad_key in ("k+extra", "time:avg", ".leading", "k.", "k/"):
         bad_doc = {**_sample_facts(), "facts": {bad_key: 1.0}, "noise": {}}
         with pytest.raises(ClaimsInputError):
             check_claims("x", [bad_doc])
-    prefix_draft = "See fact:speedup.n2048+extra and fact:speedup.n2048:avg."
+    prefix_draft = (
+        "See fact:speedup.n2048+extra, fact:speedup.n2048:avg, and (fact:speedup.n2048*extra).\n"
+        "|fact:speedup.n2048|2.3x|\n"
+        "Faster fact:token=example.\n"
+    )
     prefix_claims = check_claims(prefix_draft, facts)["claims"]
     assert [(c["kind"], c["text"], c["resolved"]) for c in prefix_claims] == [
         ("handle", "fact:speedup.n2048+extra", False),
         ("handle", "fact:speedup.n2048:avg", False),
+        ("handle", "fact:speedup.n2048*extra", False),
+        ("handle", "fact:speedup.n2048", True),
+        ("number", "2.3x", False),
+        ("comparison", "Faster", False),
+        ("handle", "fact:<redacted>", False),
     ]
 
     # GA3 + GA8: soft-wrapped file: keeps commit: context, and multi-commit file: is order-free.

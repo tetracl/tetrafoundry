@@ -95,9 +95,6 @@ def _resolve_state_dir(state_dir: Path | None = None, *, vault_root: Path | None
             else:
                 raw_path = Path.home() / ".local" / "state" / _STATE_APP_DIR
 
-    if vault_root is None:
-        return raw_path
-
     raw_abs = Path(os.path.abspath(str(raw_path)))
     try:
         resolved = raw_path.resolve(strict=False)
@@ -105,9 +102,10 @@ def _resolve_state_dir(state_dir: Path | None = None, *, vault_root: Path | None
         raise VaultSafetyError("state directory could not be resolved safely") from exc
     if resolved.is_symlink():
         raise VaultSafetyError("state directory contains a symlink loop")
-    for candidate in (raw_abs, resolved):
-        if _path_is_inside_vault(candidate, vault_root):
-            raise VaultSafetyError("state directory must be outside the vault")
+    if vault_root is not None:
+        for candidate in (raw_abs, resolved):
+            if _path_is_inside_vault(candidate, vault_root):
+                raise VaultSafetyError("state directory must be outside the vault")
     return resolved
 
 
@@ -191,10 +189,8 @@ def _file_lock(
         os.close(dir_fd)
 
 
-def _resolve_refinery_target(
-    vault: Path, relative_path: str | Path
-) -> tuple[Path, Path, Path, str]:
-    """Resolve ``relative_path`` strictly inside ``<vault>/Refinery/``."""
+def _resolve_vault_and_refinery_root(vault: Path) -> tuple[Path, Path]:
+    """Validate ``vault`` and verify ``<vault>/Refinery`` does not redirect via symlink."""
     vault_path = Path(os.path.expanduser(str(vault)))
     if not vault_path.exists() or not vault_path.is_dir():
         raise VaultInputError("vault directory does not exist")
@@ -212,6 +208,14 @@ def _resolve_refinery_target(
         raise VaultSafetyError("Refinery root must not redirect via symlink")
     if refinery_root.exists() and not refinery_root.is_dir():
         raise VaultSafetyError("Refinery path is not a directory")
+    return vault_root, refinery_root
+
+
+def _resolve_refinery_target(
+    vault: Path, relative_path: str | Path
+) -> tuple[Path, Path, Path, str]:
+    """Resolve ``relative_path`` strictly inside ``<vault>/Refinery/``."""
+    vault_root, refinery_root = _resolve_vault_and_refinery_root(vault)
 
     raw = str(relative_path)
     if not raw or not raw.strip() or "\x00" in raw:
@@ -591,12 +595,6 @@ def _parse_feedback_lines(raw_bytes: bytes) -> list[dict[str, Any]]:
 
 def _vault_key(refinery_root: Path) -> str:
     return hashlib.sha256(str(refinery_root).encode("utf-8")).hexdigest()[:16]
-
-
-def _vault_key_for_vault(vault: Path) -> str:
-    vault_root = Path(os.path.expanduser(str(vault))).resolve(strict=False)
-    refinery_root = (vault_root / "Refinery").resolve(strict=False)
-    return _vault_key(refinery_root)
 
 
 def _append_feedback_item(
@@ -981,25 +979,29 @@ def load_feedback_items(
     state_dir: Path | None = None, *, vault: Path | None = None
 ) -> list[dict[str, Any]]:
     """Load persisted edit-feedback items, optionally filtered to ``vault``."""
-    resolved_state = _resolve_state_dir(state_dir)
+    vault_root: Path | None = None
+    target_key: str | None = None
+    if vault is not None:
+        vault_root, refinery_root = _resolve_vault_and_refinery_root(vault)
+        target_key = _vault_key(refinery_root)
+    resolved_state = _resolve_state_dir(state_dir, vault_root=vault_root)
     if not resolved_state.exists():
         return []
     try:
-        dir_fd = _open_state_dir_fd(resolved_state, create=False)
+        dir_fd = _open_state_dir_fd(resolved_state, vault_root=vault_root, create=False)
     except FileNotFoundError:
         return []
-    except (OSError, VaultSafetyError) as exc:
+    except OSError as exc:
         raise VaultInputError("cannot read feedback store") from exc
     try:
         snap = _read_regular_file_fd(dir_fd, _FEEDBACK_FILENAME)
-    except (OSError, VaultSafetyError, VaultConflictError) as exc:
+    except (OSError, VaultConflictError) as exc:
         raise VaultInputError("cannot read feedback store") from exc
     finally:
         os.close(dir_fd)
     if snap is None:
         return []
     entries = _parse_feedback_lines(snap[0])
-    target_key = _vault_key_for_vault(vault) if vault is not None else None
     result: list[dict[str, Any]] = []
     for entry in entries:
         if target_key is not None and entry.get("vault") != target_key:

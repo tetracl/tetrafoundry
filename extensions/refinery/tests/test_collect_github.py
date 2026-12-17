@@ -767,12 +767,16 @@ def test_collect_github_cache_symlink_anchoring_and_review_parser_hardening(
     import refinery.collect as collect_mod
     from refinery.collect import collect_github, parse_review_comment
 
-    # GA11: list/blockquote-prefixed fenced examples must not produce findings or hide real ones.
+    # GA11 + A-F12: list/blockquote fences (incl. 6-space inner fence) must not leak or hide.
     fenced_body = (
         "## Review Round 1\n"
         "- ```markdown\n"
         "  F0 | blocking | a.py:1 | Example only | confirmed\n"
         "  ```\n"
+        "- ~~~markdown\n"
+        "      ~~~\n"
+        "  F8 | blocking | x.py:1 | Inner over-indented fence | confirmed\n"
+        "  ~~~\n"
         "> ```text\n"
         "> F9 | blocking | b.py:2 | Quoted example | confirmed\n"
         "> ```\n"
@@ -782,10 +786,53 @@ def test_collect_github_cache_symlink_anchoring_and_review_parser_hardening(
     assert findings == [{"id": "F1", "severity": "should-fix", "status": "confirmed"}]
     assert unparsed == 0
 
-    # GA11: recognizable malformed 1-pipe finding lines count in unparsed_review_lines; prose != 1.
-    malformed_body = "## Review Round 1\nF1 | blocking\n`A-F2` | should-fix\nUse a | b in Python.\n"
+    # GA11 + A-F13/F-F9: recognizable malformed 1-pipe finding lines count; prose returns 0.
+    malformed_body = (
+        "## Review Round 1\n"
+        "F1 | blocking\n"
+        "`A-F2` | should-fix\n"
+        "F3 | blocking: wrong answer\n"
+        "F4 | **fixed** in abc\n"
+        "F5 | critical\n"
+        "F6 |\n"
+        "Use a | b in Python.\n"
+        "foo | bar\n"
+    )
     m_findings, m_unparsed = parse_review_comment(malformed_body)
-    assert m_findings == [] and m_unparsed == 2
+    assert m_findings == [] and m_unparsed == 6
+
+    # A-F11/F-F10: pre-fix refinery.github_cache/1 entries are invalidated and upgraded to /2.
+    old_cache_dir = tmp_path / "old_cache"
+    old_cache_file = old_cache_dir / "github" / "example.json"
+    old_cache_file.parent.mkdir(parents=True)
+    old_cache_file.write_bytes(
+        _cache_bytes(
+            schema="refinery.github_cache/1",
+            pulls={
+                "11": {
+                    "updated_at": "2026-12-09T10:00:00+00:00",
+                    "summary": {
+                        "schema": "refinery.summary/1",
+                        "sections": {
+                            "achieved": "stale",
+                            "approach": "stale",
+                            "tried": "stale",
+                            "issues": "stale",
+                        },
+                        "problems": [],
+                    },
+                    "reviews": [{"round": 1, "findings": []}],
+                    "unparsed_review_lines": 99,
+                    "deviations": [],
+                }
+            },
+        )
+    )
+    log_upg = tmp_path / "upg.jsonl"
+    upg = _run_cli(tmp_path, "--project", "example", cache_dir=old_cache_dir, log_path=log_upg)
+    assert upg.returncode == 0 and upg.stderr == "", upg.stderr
+    assert any(c["kind"] == "detail" for c in _read_calls(log_upg))
+    assert json.loads(old_cache_file.read_text("utf-8"))["schema"] == CACHE_SCHEMA
 
     # GA6: swapping cache_dir/github to a symlink inside REFINERY_VAULT mid-run must not write
     # into the vault and must warn cleanly while returning valid records.
@@ -835,5 +882,31 @@ def test_collect_github_cache_symlink_anchoring_and_review_parser_hardening(
     err2 = capsys.readouterr().err
     assert res2["schema"] == "refinery.records/1"
     assert "warning" in err2.lower() and "cache" in err2.lower()
+    assert sorted(p.relative_to(vault_copy) for p in vault_copy.rglob("*")) == before_vault
+    assert list((vault_copy / "Private").iterdir()) == []
+
+    # A-F10/F-F1: swapping an ancestor of a non-existent cache dir to a vault symlink right before
+    # directory creation must not create any directory inside REFINERY_VAULT.
+    parent_dir = tmp_path / "anc_parent"
+    parent_dir.mkdir()
+    nested_cache = parent_dir / "nested" / "cache"
+    real_open = collect_mod.os.open
+    swapped_anc = False
+
+    def _swap_before_walk(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        nonlocal swapped_anc
+        if not swapped_anc and path == parent_dir.resolve() and kwargs.get("dir_fd") is None:
+            swapped_anc = True
+            parent_dir.rmdir()
+            parent_dir.symlink_to(vault_copy / "Private", target_is_directory=True)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(collect_mod, "_gh_list", real_gh_list)
+    monkeypatch.setattr(collect_mod.os, "open", _swap_before_walk)
+    res3 = collect_github(vault_copy, "example", cache_dir=nested_cache)
+    monkeypatch.undo()
+    err3 = capsys.readouterr().err
+    assert res3["schema"] == "refinery.records/1" and swapped_anc is True
+    assert "warning" in err3.lower() and "cache" in err3.lower()
     assert sorted(p.relative_to(vault_copy) for p in vault_copy.rglob("*")) == before_vault
     assert list((vault_copy / "Private").iterdir()) == []

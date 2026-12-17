@@ -83,9 +83,9 @@ def _match_opening_fence(line: str) -> tuple[str, int, int, int] | None:
     return fence[0], len(fence), blockquote_depth, list_indent
 
 
-def _is_closing_fence(rest: str, fence_char: str, fence_len: int, *, allow_indent: bool) -> bool:
+def _is_closing_fence(rest: str, fence_char: str, fence_len: int, *, max_indent: int) -> bool:
     stripped = rest.lstrip(" \t")
-    if not allow_indent and _leading_indent(rest) > 3:
+    if _leading_indent(rest) > max_indent:
         return False
     trimmed = stripped.rstrip(" \t")
     return len(trimmed) >= fence_len and set(trimmed) == {fence_char}
@@ -163,7 +163,7 @@ def iter_markdown_lines(text: str) -> Iterator[tuple[str, bool, bool]]:
             rest, depth = _strip_blockquotes(line, fence_bq_depth) if fence_bq_depth else (line, 0)
             if depth < fence_bq_depth:
                 fence_char = None
-            elif _is_closing_fence(rest, fence_char, fence_len, allow_indent=fence_min_indent > 0):
+            elif _is_closing_fence(rest, fence_char, fence_len, max_indent=fence_min_indent + 3):
                 yield line, True, False
                 fence_char = None
                 continue

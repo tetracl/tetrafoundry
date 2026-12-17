@@ -594,12 +594,14 @@ def test_distill_redaction_single_validation_and_fact_key_grammar(
     """GR15 diagnostic redaction, GA13 single validation per call, and GR5/GA9 fact grammar."""
     import refinery.claims as claims_mod
 
-    # GR15: private paths and synthetic secrets are redacted across all validation diagnostics.
+    # GR15 + A-F8/F-F2: private/non-home absolute paths and secret filenames are redacted.
     secret_tok = "ghp_1234567890abcdefghij"
     priv_path = "/Users/alice/private/secret.json"
+    tmp_abs = "/tmp/private.json"
     c1 = _cand("c1")
     redacted_docs: list[dict[str, Any]] = [
         {"schema": priv_path, "candidates": []},
+        {"schema": tmp_abs, "candidates": []},
         {"schema": "refinery.candidates/1", "candidates": [], secret_tok: 1},
         {"schema": "refinery.candidates/1", "candidates": [{**c1, priv_path: 1}]},
         {"schema": "refinery.candidates/1", "candidates": [{**c1, "changes_decision": secret_tok}]},
@@ -609,7 +611,17 @@ def test_distill_redaction_single_validation_and_fact_key_grammar(
         with pytest.raises(DistillInputError) as exc_info:
             validate_candidates(bad)
         msg = str(exc_info.value)
-        assert secret_tok not in msg and priv_path not in msg
+        assert secret_tok not in msg and priv_path not in msg and tmp_abs not in msg
+
+    with pytest.raises(ClaimsInputError) as rec_exc:
+        claims_mod.validate_records({"schema": tmp_abs})
+    assert tmp_abs not in str(rec_exc.value)
+
+    secret_file = tmp_path / f"{secret_tok}.json"
+    secret_file.write_text("{", encoding="utf-8")
+    with pytest.raises(DistillInputError) as sf_exc:
+        load_candidates(secret_file)
+    assert secret_tok not in str(sf_exc.value)
 
     # Conflicting duplicate fact key carrying a synthetic secret must also redact the key (GR15).
     s_sec1 = _fact_sheet({secret_tok: 1.0}, {secret_tok: 0.1})

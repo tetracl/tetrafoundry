@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import ROUND_HALF_EVEN, Context, Decimal, InvalidOperation
+from decimal import MAX_EMAX, MIN_EMIN, ROUND_HALF_EVEN, Context, Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -26,11 +26,12 @@ FactDirs = Sequence[tuple[dict[str, Any], Path]]
 _FACTS_KEYS = frozenset(
     {"schema", "id", "project", "created", "source", "facts", "noise", "figures"}
 )
-FACT_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\Z")
+FACT_KEY_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._/-]{0,126}[A-Za-z0-9_-])?\Z")
 _ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]00:00)$")
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _CONTAINER_PREFIX_RE = re.compile(r"^(?: {0,3}>[ \t]?| {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+)")
 _URL_RE = re.compile(r"https?://[^\s<>()\[\]{}\"']+")
+_URL_TRAILING_TRIM = ".,;:!?*_~`"
 _HANDLE_RE = re.compile(
     r"(?<![A-Za-z0-9:/.-])(?<![A-Za-z0-9]_)"
     r"(?P<handle>"
@@ -38,9 +39,9 @@ _HANDLE_RE = re.compile(
     r"|issue:\d{1,9}(?![A-Za-z0-9])"
     r"|adr:\d{1,9}(?![A-Za-z0-9])"
     r"|commit:[0-9a-fA-F]{4,40}(?![A-Za-z0-9])"
-    r"|fact:[^\s()\[\]{}<>\"'`*]+"
-    r"|fig:[^\s()\[\]{}<>\"'`*]+"
-    r"|file:[^\s()\[\]{}<>\"'`*]+"
+    r"|fact:[^\s()\[\]{}<>\"'`|]+"
+    r"|fig:[^\s()\[\]{}<>\"'`|]+"
+    r"|file:[^\s()\[\]{}<>\"'`|]+"
     r"|run:[A-Za-z0-9._:/-]+"
     r")"
 )
@@ -61,9 +62,13 @@ _MONTH_CAP = (
     r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
 )
 _YEAR_FOLLOW_WORDS = (
-    r"and|or|to|the|a|an|this|that|it|we|they|our|was|were|is|are|"
+    r"and|or|the|a|an|this|that|it|we|they|our|was|were|is|are|"
     r"has|have|had|will|would|could|should|when|while|before|after|"
     r"for|with|at|on|as|but|because|where|which"
+)
+_YEAR_BOUNDARY = (
+    r"(?!\.\d)(?![eE][+-]?\d)(?![A-Za-z0-9_%×µ/])"
+    rf"(?=[ \t]*(?:[,.;:!?)\]}}]|\Z|\n[ \t]*(?:\n|\Z))|[ \t]+(?:{_YEAR_FOLLOW_WORDS})\b)"
 )
 _DATE_RES = (
     re.compile(r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?\b"),
@@ -75,12 +80,85 @@ _DATE_RES = (
     re.compile(rf"\b(?:[12]\d|3[01]|0?[1-9])(?:st|nd|rd|th)?\s+{_MONTH_CAP}\b"),
     re.compile(r"\b(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*(?:UTC|GMT|Z))?\b"),
     re.compile(
-        r"\b(?:in|since|until)[ \t]+(?:19|20)\d{2}"
-        r"(?!\.\d)(?![eE][+-]?\d)(?![A-Za-z0-9_%×µ/])"
-        rf"(?=[ \t]*(?:[,.;:!?)\]}}]|\Z|\n[ \t]*(?:\n|\Z))|[ \t]+(?:{_YEAR_FOLLOW_WORDS})\b)",
+        r"\b(?:from[ \t]+(?:19|20)\d{2}[ \t]+(?:to|until|through|[-\u2013\u2014])[ \t]+"
+        r"|between[ \t]+(?:19|20)\d{2}[ \t]+and[ \t]+)"
+        rf"(?:19|20)\d{{2}}{_YEAR_BOUNDARY}",
         re.IGNORECASE,
     ),
+    re.compile(rf"\b(?:in|since|until)[ \t]+(?:19|20)\d{{2}}{_YEAR_BOUNDARY}", re.IGNORECASE),
 )
+_BY_YEAR_RE = re.compile(rf"\bby[ \t]+(?:19|20)\d{{2}}{_YEAR_BOUNDARY}", re.IGNORECASE)
+_QUANT_BY_PRECEDERS = frozenset(
+    {
+        "grew",
+        "grow",
+        "grows",
+        "growing",
+        "grown",
+        "increased",
+        "increase",
+        "increases",
+        "increasing",
+        "decreased",
+        "decrease",
+        "decreases",
+        "decreasing",
+        "dropped",
+        "drop",
+        "drops",
+        "dropping",
+        "fell",
+        "fall",
+        "falls",
+        "falling",
+        "rose",
+        "rise",
+        "rises",
+        "rising",
+        "reduced",
+        "reduce",
+        "reduces",
+        "reducing",
+        "expanded",
+        "expand",
+        "expands",
+        "expanding",
+        "scaled",
+        "scale",
+        "scales",
+        "scaling",
+        "changed",
+        "change",
+        "changes",
+        "changing",
+        "shifted",
+        "shift",
+        "shifts",
+        "shifting",
+        "jumped",
+        "jump",
+        "jumps",
+        "jumping",
+        "multiplied",
+        "divided",
+        "differed",
+        "differs",
+        "exceeded",
+        "exceeds",
+        "faster",
+        "slower",
+        "larger",
+        "smaller",
+        "higher",
+        "lower",
+        "more",
+        "less",
+        "up",
+        "down",
+        "off",
+    }
+)
+_PRECEDING_WORD_RE = re.compile(r"([A-Za-z]+)[ \t]*\Z")
 _SECRET_RES = (
     re.compile(r"-----BEGIN\b", re.IGNORECASE),
     re.compile(r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{10,}"),
@@ -91,7 +169,11 @@ _SECRET_RES = (
     re.compile(r"(?:password|secret|token|api_key)\s*=\s*\S+", re.IGNORECASE),
 )
 _HIGH_ENTROPY_TOKEN_RE = re.compile(r"[A-Za-z0-9+/_=-]{20,}")
-_PRIVATE_PATH_RE = re.compile(r"(?:/Users/|/home/|C:\\Users\\|://|@)", re.IGNORECASE)
+_PRIVATE_PATH_RE = re.compile(
+    r"(?:/Users/|/home/|C:\\Users\\|[A-Za-z]:[\\/]|://|@"
+    r"|(?:^|[\s=:('\"])/(?:tmp|var|etc|opt|usr|private|Volumes|mnt|srv|root)/)",
+    re.IGNORECASE,
+)
 _TOOL_NAMES = (
     r"python|rust|rustc|cargo|julia|fortran|gcc|clang|llvm|cuda|rocm|openmp|mpi|"
     r"cmake|macos|linux|ubuntu|debian|d2|gitleaks|pytest|ruff|numpy|scipy|"
@@ -175,8 +257,11 @@ def safe_os_error(exc: OSError) -> str:
 
 
 def safe_label(path: Path) -> str:
-    """Return a basename-only label suitable for diagnostics."""
-    return path.name or "input"
+    """Return a sanitized basename-only label suitable for diagnostics (design §3.8)."""
+    name = path.name
+    if not name or len(name) > 64 or has_surrogate(name) or looks_unsafe_text(name):
+        return "<redacted>"
+    return name
 
 
 def has_surrogate(text: str) -> bool:
@@ -198,7 +283,8 @@ def _shannon_entropy(token: str) -> float:
 def looks_unsafe_text(value: str) -> bool:
     """Return ``True`` if ``value`` resembles a secret, high-entropy token, or private path."""
     if (
-        _PRIVATE_PATH_RE.search(value)
+        value.startswith(("/", "~"))
+        or _PRIVATE_PATH_RE.search(value)
         or ".." in value
         or "\\" in value
         or has_control_or_space(value)
@@ -719,14 +805,36 @@ def _mask_regex(text: str, patterns: Sequence[re.Pattern[str]]) -> str:
 
 
 def _mask_urls(text: str) -> str:
-    """Mask URLs while preserving trailing sentence-ending punctuation."""
+    """Mask URLs while preserving trailing sentence punctuation and closing Markdown delimiters."""
     buf = list(text)
     for m in _URL_RE.finditer(text):
         end = m.end()
-        while end > m.start() and text[end - 1] in _HANDLE_TRAILING_PUNCT:
+        while end > m.start() and text[end - 1] in _URL_TRAILING_TRIM:
             end -= 1
         _blank_span(buf, m.start(), end)
     return "".join(buf)
+
+
+def _mask_temporal_by_years(text: str) -> str:
+    """Mask temporal ``by <year>`` phrases while sparing quantitative delta phrases."""
+    buf = list(text)
+    for m in _BY_YEAR_RE.finditer(text):
+        line_start = text.rfind("\n", 0, m.start()) + 1
+        prev = _PRECEDING_WORD_RE.search(text[line_start : m.start()])
+        if prev is not None and prev.group(1).lower() in _QUANT_BY_PRECEDERS:
+            continue
+        _blank_span(buf, m.start(), m.end())
+    return "".join(buf)
+
+
+def _sanitize_unresolved_handle_text(token: str) -> str:
+    """Redact secret-bearing or absolute-path unresolved handles in claim output (§3.8)."""
+    if ":" not in token:
+        return token
+    prefix, value = token.split(":", 1)
+    if has_surrogate(value) or looks_unsafe_text(value):
+        return f"{prefix}:<redacted>"
+    return token
 
 
 def _line_starts(text: str) -> list[int]:
@@ -1050,7 +1158,8 @@ def _matches_decimal(
             return cmp_sci(mag_m, mag_e, 5, zero_exp - 1) <= 0
         if candidate == 0:
             return False
-        return Context(prec=sig_figs, rounding=ROUND_HALF_EVEN).plus(candidate) == target
+        ctx = Context(prec=sig_figs, rounding=ROUND_HALF_EVEN, Emax=MAX_EMAX, Emin=MIN_EMIN)
+        return ctx.plus(candidate) == target
     except (ArithmeticError, ValueError):
         return False
 
@@ -1119,11 +1228,13 @@ def _match_number(
     ratio_target: Decimal | None = None
     ratio_zero_exp: int | None = None
     if is_percent:
-        try:
-            ratio_target = target.scaleb(-2)
-            ratio_zero_exp = zero_exp - 2 if zero_exp is not None else None
-        except (ArithmeticError, ValueError):
-            ratio_target = None
+        tup = target.as_tuple()
+        if isinstance(tup.exponent, int):
+            try:
+                ratio_target = Decimal((tup.sign, tup.digits, tup.exponent - 2))
+                ratio_zero_exp = zero_exp - 2 if zero_exp is not None else None
+            except (ArithmeticError, ValueError):
+                ratio_target = None
     for cand, src in numeric_sources:
         if _matches_decimal(target, sig_figs, zero_exp, cand):
             return src
@@ -1248,9 +1359,20 @@ def check_claims(
     after_handles_buf = list(no_urls)
     for m in _HANDLE_RE.finditer(no_urls):
         h_start = m.start("handle")
-        token = m.group("handle").rstrip(_HANDLE_TRAILING_PUNCT)
-        if h_start > 0 and no_urls[h_start - 1] == "_" and token.endswith("_"):
-            token = token.rstrip("_").rstrip(_HANDLE_TRAILING_PUNCT)
+        prefix_emph = ""
+        if h_start > 0 and no_urls[h_start - 1] in ("_", "*"):
+            ech = no_urls[h_start - 1]
+            k = h_start - 1
+            while k >= 0 and no_urls[k] == ech and len(prefix_emph) < 3:
+                prefix_emph += ech
+                k -= 1
+        token = m.group("handle")
+        if prefix_emph and token.endswith(prefix_emph):
+            token = token[: -len(prefix_emph)]
+        token = token.rstrip(_HANDLE_TRAILING_PUNCT)
+        if prefix_emph and token.endswith(prefix_emph):
+            token = token[: -len(prefix_emph)]
+        token = token.rstrip(_HANDLE_TRAILING_PUNCT)
         if ":" not in token or token.endswith(":"):
             continue
         end = h_start + len(token)
@@ -1260,7 +1382,7 @@ def check_claims(
 
     # Mask list-marker ordinals, dates, and versions before scanning numbers.
     no_ordinals = _mask_list_ordinals(original_lines, after_handles, code_lines)
-    for_numbers = _mask_regex(no_ordinals, (*_DATE_RES, *_VERSION_RES))
+    for_numbers = _mask_temporal_by_years(_mask_regex(no_ordinals, (*_DATE_RES, *_VERSION_RES)))
 
     # Build sentence map using text where handles, dates, versions, and numbers are masked.
     sent_mask_buf = list(for_numbers)
@@ -1277,8 +1399,9 @@ def check_claims(
         if token.startswith("commit:"):
             src = ctx.resolve_handle(token)
             cited_commits_by_sent.setdefault(sent_ids[start], []).append(token.split(":", 1)[1])
+            shown = token if src is not None else _sanitize_unresolved_handle_text(token)
             handle_claims.append(
-                _ClaimSpan(start, end, line, token, "handle", src is not None, src)
+                _ClaimSpan(start, end, line, shown, "handle", src is not None, src)
             )
 
     for start, end, line, token in raw_handles:
@@ -1288,7 +1411,8 @@ def check_claims(
             cited_commits_by_sent.get(sent_ids[start]) if token.startswith("file:") else None
         )
         src = ctx.resolve_handle(token, cited_commits=cited_commits)
-        handle_claims.append(_ClaimSpan(start, end, line, token, "handle", src is not None, src))
+        shown = token if src is not None else _sanitize_unresolved_handle_text(token)
+        handle_claims.append(_ClaimSpan(start, end, line, shown, "handle", src is not None, src))
 
     # Extract and resolve numbers.
     numeric_sources = _collect_numeric_sources(ctx.facts, ctx.records)

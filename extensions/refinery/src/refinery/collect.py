@@ -22,7 +22,7 @@ from refinery.registry import find_project
 from refinery.summary import AGENT_SESSION_FOOTER, iter_markdown_lines, parse_summary
 
 SCHEMA = "refinery.records/1"
-CACHE_SCHEMA = "refinery.github_cache/1"
+CACHE_SCHEMA = "refinery.github_cache/2"
 _GH_LIST_LIMIT = 1000
 _ISSUE_URL_REPO_RE = re.compile(
     r"^https?://[^/]+/([^/]+/[^/]+)/issues/\d+(?:$|[?#])", re.IGNORECASE
@@ -60,6 +60,8 @@ _META_BULLET_RE = re.compile(
 )
 _TABLE_SEP_RE = re.compile(r"^\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$")
 _FINDING_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]*$")
+_STRUCTURED_FINDING_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]*\d[A-Za-z0-9._-]*$")
+_SEVERITY_PREFIX_RE = re.compile(r"^(?:blocking|should-fix|note)(?:$|[\s:(;.,-])")
 _STATUS_RE = re.compile(r"^(?P<status>confirmed|withdrawn|fixed)(?:$|[\s:(;.,-])")
 _COMMENT_ID_URL_RE = re.compile(r"#issuecomment-(\d+)$")
 _ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
@@ -115,14 +117,22 @@ def _strip_token(value: str) -> str:
     return text
 
 
-def _is_recognizable_short_finding(parts: list[str]) -> bool:
+def _classify_short_finding(parts: list[str]) -> str | None:
+    """Classify a non-bullet 1-pipe line as ``'pipe'``, ``'headed'``, or ``None``."""
+    if len(parts) == 1:
+        fid = _strip_token(parts[0])
+        return "headed" if _STRUCTURED_FINDING_ID_RE.fullmatch(fid) else None
     if len(parts) != 2:
-        return False
+        return None
     fid = _strip_token(parts[0])
-    second = _strip_token(parts[1]).lower()
     if not _FINDING_ID_RE.fullmatch(fid):
-        return False
-    return second in _SEVERITIES or _STATUS_RE.match(second) is not None
+        return None
+    second = re.sub(r"^[`*]+([a-z-]+)[`*]+", r"\1", _strip_token(parts[1]).lower())
+    if _SEVERITY_PREFIX_RE.match(second) or _STATUS_RE.match(second):
+        return "pipe"
+    if _STRUCTURED_FINDING_ID_RE.fullmatch(fid):
+        return "headed"
+    return None
 
 
 def _parse_review_lines(body: str) -> tuple[list[dict[str, str]], int, int]:
@@ -143,8 +153,13 @@ def _parse_review_lines(body: str) -> tuple[list[dict[str, str]], int, int]:
         cand = _LIST_PREFIX_RE.sub("", line, count=1).strip().removeprefix("|").removesuffix("|")
         parts = [p.strip() for p in cand.split("|")]
         if not is_bullet and not line.startswith("|") and line.count("|") < 2:
-            if not _is_recognizable_short_finding(parts):
+            short_kind = _classify_short_finding(parts)
+            if short_kind is None:
                 continue
+            unparsed += 1
+            if short_kind == "pipe":
+                unparsed_pipe += 1
+            continue
         if (
             len(parts) >= 2
             and parts[0].lower() in {"id", "finding", "finding id"}
@@ -655,55 +670,80 @@ def _open_cache_dir_fd(cache_root: Path, *, vault_root: Path, create: bool) -> i
     if resolved_root.is_symlink() or _is_within_dir(resolved_root, vault_root):
         raise OSError(errno.EACCES, "cache directory resolves inside REFINERY_VAULT")
 
-    if create:
-        resolved_root.mkdir(parents=True, exist_ok=True)
+    vault_id: tuple[int, int] | None = None
+    try:
+        vst = os.stat(vault_root.resolve(strict=True))
+        vault_id = (vst.st_dev, vst.st_ino)
+    except (OSError, RuntimeError):
+        vault_id = None
+
+    anchor_dir = resolved_root
+    pending: list[str] = ["github"]
+    while not anchor_dir.exists() and anchor_dir != anchor_dir.parent:
+        pending.insert(0, anchor_dir.name)
+        anchor_dir = anchor_dir.parent
+    if not create and len(pending) > 1:
+        return None
+    if _is_within_dir(anchor_dir, vault_root):
+        raise OSError(errno.EACCES, "cache directory resolves inside REFINERY_VAULT")
+
     dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
-        root_fd = os.open(resolved_root, dir_flags)
+        cur_fd = os.open(anchor_dir, dir_flags)
     except FileNotFoundError:
         if not create:
             return None
         raise
-
-    gh_fd: int | None = None
     try:
-        canon_root = resolved_root.resolve(strict=True)
-        if _is_within_dir(canon_root, vault_root):
+        canon_anchor = anchor_dir.resolve(strict=True)
+        if _is_within_dir(canon_anchor, vault_root):
             raise OSError(errno.EACCES, "cache directory resolves inside REFINERY_VAULT")
-        verify_root = os.open(canon_root, os.O_RDONLY | os.O_DIRECTORY)
+        verify_anchor = os.open(canon_anchor, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            if not os.path.sameopenfile(root_fd, verify_root):
+            if not os.path.sameopenfile(cur_fd, verify_anchor):
                 raise OSError(errno.EACCES, "cache directory changed during validation")
         finally:
-            os.close(verify_root)
+            os.close(verify_anchor)
+        cur_st = os.fstat(cur_fd)
+        if vault_id is not None and (cur_st.st_dev, cur_st.st_ino) == vault_id:
+            raise OSError(errno.EACCES, "cache directory resolves inside REFINERY_VAULT")
 
-        try:
-            gh_fd = os.open("github", dir_flags, dir_fd=root_fd)
-        except FileNotFoundError:
-            if not create:
-                return None
+        for part in pending:
             try:
-                os.mkdir("github", 0o755, dir_fd=root_fd)
-            except FileExistsError:
-                pass
-            gh_fd = os.open("github", dir_flags, dir_fd=root_fd)
+                next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+            except FileNotFoundError:
+                if not create:
+                    return None
+                try:
+                    os.mkdir(part, 0o755, dir_fd=cur_fd)
+                except FileExistsError:
+                    pass
+                next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+            try:
+                nst = os.fstat(next_fd)
+                if vault_id is not None and (nst.st_dev, nst.st_ino) == vault_id:
+                    raise OSError(errno.EACCES, "cache directory resolves inside REFINERY_VAULT")
+            except BaseException:
+                os.close(next_fd)
+                raise
+            os.close(cur_fd)
+            cur_fd = next_fd
 
-        canon_gh = (canon_root / "github").resolve(strict=True)
+        canon_gh = (resolved_root / "github").resolve(strict=True)
         if _is_within_dir(canon_gh, vault_root):
             raise OSError(errno.EACCES, "cache subdirectory resolves inside REFINERY_VAULT")
         verify_gh = os.open(canon_gh, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            if not os.path.sameopenfile(gh_fd, verify_gh):
+            if not os.path.sameopenfile(cur_fd, verify_gh):
                 raise OSError(errno.EACCES, "cache subdirectory changed during validation")
         finally:
             os.close(verify_gh)
-        result_fd = gh_fd
-        gh_fd = None
+        result_fd = cur_fd
+        cur_fd = -1
         return result_fd
     finally:
-        if gh_fd is not None:
-            os.close(gh_fd)
-        os.close(root_fd)
+        if cur_fd >= 0:
+            os.close(cur_fd)
 
 
 def _verify_cache_dir_fd(cache_root: Path, gh_fd: int, *, vault_root: Path) -> None:
