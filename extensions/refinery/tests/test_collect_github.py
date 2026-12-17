@@ -5,16 +5,20 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
 import pytest
+from refinery import __version__
 from refinery.collect import (
     _GH_LIST_LIMIT,
+    CACHE_SCHEMA,
     _merge_pr_reviews,
     _parse_deviations,
+    default_cache_dir,
     parse_review_comment,
 )
 
@@ -59,7 +63,6 @@ def test_m2_collect_github_records(tmp_path: Path) -> None:
     assert _strip_collected(payload) == _strip_collected(expected)
 
 
-@pytest.mark.skip(reason="pending M2.T3")
 def test_m2_collect_github_cache_requests(tmp_path: Path) -> None:
     """A4: second collect github makes at most one list request per object type."""
     cache_dir, log1, log2 = tmp_path / "cache", tmp_path / "run1.jsonl", tmp_path / "run2.jsonl"
@@ -90,17 +93,34 @@ def _run_cli(
     fixtures: Path = FIXTURES_DIR,
     include_fake_gh: bool = True,
     vault: Path | None = FIXTURES_DIR / "vault",
+    cache_dir: Path | None = None,
+    use_default_cache: bool = False,
+    log_path: Path | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     fake_bin = FIXTURES_DIR / "bin"
     gh_cfg = tmp_path / "gh_config"
     gh_cfg.mkdir(parents=True, exist_ok=True)
-    skip = {"GITHUB_TOKEN", "REFINERY_MACHINE", "REFINERY_VAULT"}
+    skip = {
+        "GITHUB_TOKEN",
+        "REFINERY_MACHINE",
+        "REFINERY_VAULT",
+        "REFINERY_CACHE_DIR",
+        "XDG_CACHE_HOME",
+        "FAKE_GH_LOG",
+    }
     env = {k: v for k, v in os.environ.items() if not k.startswith("GH_") and k not in skip}
     env["PATH"] = f"{fake_bin}{os.pathsep}{env.get('PATH', '')}" if include_fake_gh else ""
     env["GH_CONFIG_DIR"] = str(gh_cfg)
     env["FAKE_GH_FIXTURES"] = str(fixtures)
+    if not use_default_cache:
+        env["REFINERY_CACHE_DIR"] = str(cache_dir if cache_dir is not None else tmp_path / "cache")
+    if log_path is not None:
+        env["FAKE_GH_LOG"] = str(log_path)
     if vault is not None:
         env["REFINERY_VAULT"] = str(vault)
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         [tf_refinery_bin(), "collect", "github", *args],
         capture_output=True,
@@ -333,6 +353,7 @@ def test_collect_github_edge_cases(tmp_path: Path) -> None:
                     "mergedAt": None,
                     "updatedAt": "2026-12-10T01:30:00Z",
                     "closingIssuesReferences": [{"number": 1}],
+                    "statusCheckRollup": [{"__typename": "StatusContext", "state": "FAILURE"}],
                 },
             ]
         ),
@@ -344,7 +365,6 @@ def test_collect_github_edge_cases(tmp_path: Path) -> None:
                 "9": {
                     "number": 9,
                     "body": "Closes #1",
-                    "statusCheckRollup": [{"__typename": "StatusContext", "state": "FAILURE"}],
                     "reviews": [{"submittedAt": "2026-12-10T01:20:00Z", "body": "LGTM!"}],
                     "comments": [],
                 }
@@ -373,3 +393,265 @@ def test_collect_github_edge_cases(tmp_path: Path) -> None:
     (trunc / "pulls.json").write_text("[]", encoding="utf-8")
     hit_limit = _run_cli(tmp_path / "trunc_run", "--project", "example", fixtures=trunc)
     assert hit_limit.returncode == 1 and "limit" in hit_limit.stderr.lower()
+
+
+def _read_calls(log_path: Path) -> list[dict[str, Any]]:
+    return [json.loads(x) for x in log_path.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+
+def _write_json(path: Path, obj: Any) -> None:
+    path.write_text(json.dumps(obj), encoding="utf-8")
+
+
+def _cache_bytes(**kw: Any) -> bytes:
+    base: dict[str, Any] = {
+        "schema": CACHE_SCHEMA,
+        "refinery_version": __version__,
+        "project": "example",
+        "repo": "owner/example",
+        "issues": {},
+        "pulls": {},
+    }
+    base.update(kw)
+    return json.dumps(base).encode()
+
+
+def _poisoned_issue_3() -> dict[str, Any]:
+    return {
+        "3": {
+            "updated_at": "2026-12-09T09:00:00+00:00",
+            "task": {"blocked_by": [], "stop_notes": []},
+        }
+    }
+
+
+def test_cache_partial_invalidation_and_blocker_refresh(tmp_path: Path) -> None:
+    fx, cache_dir = tmp_path / "fx", tmp_path / "cache"
+    fx.mkdir()
+    for name in ("agents_md", "issues", "issue_details", "pulls", "pr_details"):
+        shutil.copy2(FIXTURES_DIR / f"{name}.json", fx / f"{name}.json")
+
+    # Local #2 and #6 are CLOSED; only same-repo #5 (matching URL) tracks local state.
+    issue_details = json.loads((fx / "issue_details.json").read_text(encoding="utf-8"))
+    issue_details["3"]["blockedBy"]["nodes"] = [
+        {"number": 5, "state": "OPEN", "url": "https://github.com/owner/example/issues/5"},
+        {"number": 6, "state": "OPEN", "url": "https://github.com/other/repo/issues/6"},
+        {"number": 2, "state": "OPEN"},
+    ]
+    _write_json(fx / "issue_details.json", issue_details)
+
+    def _collect(log: str) -> tuple[dict[str, Any], list[dict[str, Any]], list[tuple[str, int]]]:
+        lp = tmp_path / log
+        p = _run_cli(
+            tmp_path, "--project", "example", fixtures=fx, cache_dir=cache_dir, log_path=lp
+        )
+        assert p.returncode == 0 and p.stderr == "", p.stderr
+        calls = _read_calls(lp)
+        det = [(c["object_type"], c["number"]) for c in calls if c["kind"] == "detail"]
+        return json.loads(p.stdout), calls, det
+
+    # Run 1: cold fetch populates minimal normalized cache; pr list requests statusCheckRollup.
+    data1, calls1, det1 = _collect("r1.jsonl")
+    assert len(det1) == 5
+    pr_list = next(c for c in calls1 if c["kind"] == "list" and c["object_type"] == "pulls")
+    assert "statusCheckRollup" in " ".join(pr_list["args"])
+    assert next(t for t in data1["tasks"] if t["issue"] == 3)["blocked_by"] == [2, 5, 6]
+    cache_text = (cache_dir / "github" / "example.json").read_text(encoding="utf-8")
+    assert "github.com" not in cache_text and "Stopped awaiting" not in cache_text
+
+    # CI check transition on PR #11 without bumping updatedAt refreshes checks with 0 detail calls.
+    pulls = json.loads((fx / "pulls.json").read_text(encoding="utf-8"))
+    next(pr for pr in pulls if pr["number"] == 11)["statusCheckRollup"] = [
+        {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    ]
+    _write_json(fx / "pulls.json", pulls)
+    data_ci, _, det_ci = _collect("r_ci.jsonl")
+    assert (
+        det_ci == []
+        and next(t for t in data_ci["tasks"] if t["issue"] == 3)["pr"]["checks"] == "pass"
+    )
+
+    # Bump updatedAt on task #3 -> only issue #3 detail is refetched.
+    issues = json.loads((fx / "issues.json").read_text(encoding="utf-8"))
+    next(i for i in issues if i["number"] == 3)["updatedAt"] = "2026-12-10T09:00:00Z"
+    _write_json(fx / "issues.json", issues)
+    issue_details["3"]["comments"].append(
+        {
+            "url": "https://github.com/owner/example/issues/3#issuecomment-9004",
+            "createdAt": "2026-12-10T08:55:00Z",
+            "body": "Second stop note.\n\n*Posted by an agent session.*",
+        }
+    )
+    _write_json(fx / "issue_details.json", issue_details)
+    data2, _, det2 = _collect("r2.jsonl")
+    assert det2 == [("issue", 3)]
+    t3_notes = next(t for t in data2["tasks"] if t["issue"] == 3)["stop_notes"]
+    assert [n["comment"] for n in t3_notes] == [9001, 9004]
+
+    # Bump updatedAt on PR #11 -> only PR #11 detail is refetched.
+    next(pr for pr in pulls if pr["number"] == 11)["updatedAt"] = "2026-12-10T10:00:00Z"
+    _write_json(fx / "pulls.json", pulls)
+    pr_details = json.loads((fx / "pr_details.json").read_text(encoding="utf-8"))
+    pr_details["11"]["reviews"] = [
+        {
+            "submittedAt": "2026-12-10T09:50:00Z",
+            "body": "## Review Round 1\n- `R1` | note | a.py:1 | Nit | confirmed",
+        }
+    ]
+    _write_json(fx / "pr_details.json", pr_details)
+    data3, _, det3 = _collect("r3.jsonl")
+    assert det3 == [("pull", 11)]
+    assert next(t for t in data3["tasks"] if t["issue"] == 3)["reviews"] == [
+        {"round": 1, "findings": [{"id": "R1", "severity": "note", "status": "confirmed"}]}
+    ]
+
+    # Bump updatedAt on closed exploration #4 -> only issue #4 detail is refetched.
+    next(i for i in issues if i["number"] == 4)["updatedAt"] = "2026-12-10T11:00:00Z"
+    _write_json(fx / "issues.json", issues)
+    issue_details["4"]["comments"][0]["body"] = (
+        "## What was achieved\nUpdated ordering.\n## Approach and why\nSparse.\n"
+        "## Tried and dropped\nNone.\n## Known issues and risks\nNone.\n"
+    )
+    _write_json(fx / "issue_details.json", issue_details)
+    data4, _, det4 = _collect("r4.jsonl")
+    assert det4 == [("issue", 4)]
+    assert data4["explorations"][0]["summary"]["sections"]["achieved"] == "Updated ordering."
+
+    # Closing same-repo blocker #5 refreshes blocked_by with 0 detail calls; #2 and #6 stay open.
+    it5 = next(i for i in issues if i["number"] == 5)
+    it5["state"], it5["updatedAt"] = "CLOSED", "2026-12-10T12:00:00Z"
+    _write_json(fx / "issues.json", issues)
+    data5, _, det5 = _collect("r5.jsonl")
+    assert det5 == [] and next(t for t in data5["tasks"] if t["issue"] == 3)["blocked_by"] == [2, 6]
+
+
+@pytest.mark.parametrize(
+    "corrupt_payload",
+    [
+        b"{not valid json",
+        b"\xff\xfe\x00invalid-utf8",
+        b"[" * 5000 + b"]" * 5000,
+        _cache_bytes(schema="refinery.github_cache/999", issues=_poisoned_issue_3()),
+        _cache_bytes(refinery_version="0.0.0-old", issues=_poisoned_issue_3()),
+        _cache_bytes(project="other-proj", issues=_poisoned_issue_3()),
+        _cache_bytes(repo="other/repo", issues=_poisoned_issue_3()),
+        _cache_bytes(issues={"2": "not-an-entry"}),
+        _cache_bytes(
+            issues={
+                "3": {
+                    "updated_at": "2026-12-09T09:00:00+00:00",
+                    "task": {
+                        "blocked_by": [],
+                        "stop_notes": [{"comment": 1, "created": "2026-12-09T08:30:00+05:00"}],
+                    },
+                }
+            }
+        ),
+        _cache_bytes(
+            pulls={
+                "11": {
+                    "updated_at": "2026-12-09T10:00:00+00:00",
+                    "summary": {"schema": "refinery.summary/1", "sections": {}, "problems": []},
+                    "reviews": [],
+                    "unparsed_review_lines": 0,
+                    "deviations": ["poison"],
+                }
+            }
+        ),
+    ],
+)
+def test_corrupt_cache_falls_back_and_heals(tmp_path: Path, corrupt_payload: bytes) -> None:
+    expected = json.loads((FIXTURES_DIR / "expected.json").read_text(encoding="utf-8"))
+    cache_dir = tmp_path / "cache"
+    cache_file = cache_dir / "github" / "example.json"
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    cache_file.write_bytes(corrupt_payload)
+
+    log1, log2 = tmp_path / "heal1.jsonl", tmp_path / "heal2.jsonl"
+    p1 = _run_cli(tmp_path, "--project", "example", cache_dir=cache_dir, log_path=log1)
+    assert p1.returncode == 0 and p1.stderr == "", p1.stderr
+    assert _strip_collected(json.loads(p1.stdout)) == _strip_collected(expected)
+    assert any(c["kind"] == "detail" for c in _read_calls(log1))
+
+    p2 = _run_cli(tmp_path, "--project", "example", cache_dir=cache_dir, log_path=log2)
+    assert p2.returncode == 0 and p2.stderr == "", p2.stderr
+    assert _strip_collected(json.loads(p2.stdout)) == _strip_collected(expected)
+    assert {c["kind"] for c in _read_calls(log2)} == {"list"}
+
+
+def test_cache_since_preserves_older_entries_and_xdg_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("REFINERY_CACHE_DIR", raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    assert default_cache_dir() == tmp_path / "xdg" / "tetrafoundry-refinery"
+    monkeypatch.setenv("XDG_CACHE_HOME", "relative/cache")
+    assert default_cache_dir() == Path.home() / ".cache" / "tetrafoundry-refinery"
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    assert default_cache_dir() == Path.home() / ".cache" / "tetrafoundry-refinery"
+
+    xdg_dir, vault_copy = tmp_path / "xdg_cli", tmp_path / "vault"
+    shutil.copytree(FIXTURES_DIR / "vault", vault_copy)
+    before_vault = sorted(p.relative_to(vault_copy) for p in vault_copy.rglob("*"))
+
+    def _run_xdg(log_name: str, *extra_args: str) -> subprocess.CompletedProcess[str]:
+        return _run_cli(
+            tmp_path,
+            "--project",
+            "example",
+            *extra_args,
+            vault=vault_copy,
+            use_default_cache=True,
+            log_path=tmp_path / log_name,
+            extra_env={"XDG_CACHE_HOME": str(xdg_dir)},
+        )
+
+    r1 = _run_xdg("s1.jsonl")
+    assert r1.returncode == 0 and r1.stderr == "", r1.stderr
+    cache_file = xdg_dir / "tetrafoundry-refinery" / "github" / "example.json"
+    assert cache_file.is_file()
+    assert sorted(p.relative_to(vault_copy) for p in vault_copy.rglob("*")) == before_vault
+
+    # Cache inside REFINERY_VAULT (including case-variant on case-insensitive FS) exits 2.
+    in_vault = _run_cli(
+        tmp_path, "--project", "example", vault=vault_copy, cache_dir=vault_copy / "cache"
+    )
+    assert in_vault.returncode == 2 and "refinery_vault" in in_vault.stderr.lower()
+    upper_vault = vault_copy.parent / "VAULT"
+    if upper_vault.exists() and os.path.samefile(upper_vault, vault_copy):
+        ci_vault = _run_cli(
+            tmp_path, "--project", "example", vault=vault_copy, cache_dir=upper_vault / "cache"
+        )
+        assert ci_vault.returncode == 2 and "refinery_vault" in ci_vault.stderr.lower()
+    assert sorted(p.relative_to(vault_copy) for p in vault_copy.rglob("*")) == before_vault
+
+    # --since hits cache without evicting unchanged older items (#2, PR #10).
+    r2 = _run_xdg("s2.jsonl", "--since", "2026-12-09T00:00:00Z")
+    assert r2.returncode == 0 and {c["kind"] for c in _read_calls(tmp_path / "s2.jsonl")} == {
+        "list"
+    }
+    r3 = _run_xdg("s3.jsonl")
+    assert r3.returncode == 0 and {c["kind"] for c in _read_calls(tmp_path / "s3.jsonl")} == {
+        "list"
+    }
+    assert _strip_collected(json.loads(r1.stdout)) == _strip_collected(json.loads(r3.stdout))
+
+    # Symlink and symlink-loop cache files fall back cleanly and are atomically replaced.
+    target = tmp_path / "outside.json"
+    target.write_text('{"sentinel": true}', encoding="utf-8")
+    for link_target in (target, cache_file):
+        cache_file.unlink()
+        cache_file.symlink_to(link_target)
+        res = _run_xdg(f"s_sym_{link_target.name}.jsonl")
+        assert res.returncode == 0 and not cache_file.is_symlink()
+        assert any(
+            c["kind"] == "detail" for c in _read_calls(tmp_path / f"s_sym_{link_target.name}.jsonl")
+        )
+    assert target.read_text(encoding="utf-8") == '{"sentinel": true}'
+
+    # Unwritable cache path warns on stderr while still printing valid records.
+    not_a_dir = tmp_path / "not_a_dir"
+    not_a_dir.write_text("file", encoding="utf-8")
+    r5 = _run_cli(tmp_path, "--project", "example", cache_dir=not_a_dir)
+    assert r5.returncode == 0 and "warning" in r5.stderr.lower() and "cache" in r5.stderr.lower()
+    assert _strip_collected(json.loads(r5.stdout)) == _strip_collected(json.loads(r1.stdout))
