@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import base64
+import errno
 import json
 import os
 import re
+import secrets
 import shutil
+import stat
 import subprocess
 import sys
-import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,7 +19,7 @@ from typing import Any
 
 from refinery import __version__
 from refinery.registry import find_project
-from refinery.summary import AGENT_SESSION_FOOTER, parse_summary
+from refinery.summary import AGENT_SESSION_FOOTER, iter_markdown_lines, parse_summary
 
 SCHEMA = "refinery.records/1"
 CACHE_SCHEMA = "refinery.github_cache/1"
@@ -47,7 +49,6 @@ _DEVIATIONS_HEADING_RE = re.compile(
     r"^ {0,3}#{1,6}[ \t]+deviations(?:\s+from\s+(?:the\s+)?plan)?[ \t]*$", re.IGNORECASE
 )
 _ATX_HEADING_RE = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+.*|[ \t]*)$")
-_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _LIST_PREFIX_RE = re.compile(r"^(?:[-*+]|\d+[.)])[ \t]+")
 _META_BULLET_RE = re.compile(
     r"^[-*+][ \t]+(?:"
@@ -97,34 +98,12 @@ def _fmt_utc(dt: datetime) -> str:
 
 
 def _iter_plain_lines(text: str) -> list[str]:
-    out: list[str] = []
-    fence_char: str | None = None
-    fence_len = 0
-    in_comment = False
-    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        if fence_char is not None:
-            stripped = line.lstrip(" ")
-            trimmed = stripped.rstrip(" \t")
-            if (
-                len(line) - len(stripped) <= 3
-                and len(trimmed) >= fence_len
-                and set(trimmed) == {fence_char}
-            ):
-                fence_char = None
-            continue
-        if in_comment:
-            in_comment = "-->" not in line
-            continue
-        left = line.lstrip(" \t")
-        if left.startswith("<!--"):
-            in_comment = "-->" not in left[4:]
-            continue
-        opened = _FENCE_OPEN_RE.match(line)
-        if opened is not None and not (opened.group(1)[0] == "`" and "`" in opened.group(2)):
-            fence_char, fence_len = opened.group(1)[0], len(opened.group(1))
-            continue
-        out.append(_HTML_COMMENT_RE.sub("", line))
-    return out
+    """Return lines outside container-aware fenced code blocks and HTML comments."""
+    return [
+        _HTML_COMMENT_RE.sub("", line)
+        for line, in_fence, in_comment in iter_markdown_lines(text)
+        if not in_fence and not in_comment
+    ]
 
 
 def _strip_token(value: str) -> str:
@@ -134,6 +113,16 @@ def _strip_token(value: str) -> str:
     if len(text) >= 4 and text.startswith("**") and text.endswith("**"):
         text = text[2:-2].strip()
     return text
+
+
+def _is_recognizable_short_finding(parts: list[str]) -> bool:
+    if len(parts) != 2:
+        return False
+    fid = _strip_token(parts[0])
+    second = _strip_token(parts[1]).lower()
+    if not _FINDING_ID_RE.fullmatch(fid):
+        return False
+    return second in _SEVERITIES or _STATUS_RE.match(second) is not None
 
 
 def _parse_review_lines(body: str) -> tuple[list[dict[str, str]], int, int]:
@@ -151,10 +140,11 @@ def _parse_review_lines(body: str) -> tuple[list[dict[str, str]], int, int]:
             if is_bullet and not _META_BULLET_RE.match(line):
                 unparsed += 1
             continue
-        if not is_bullet and not line.startswith("|") and line.count("|") < 2:
-            continue
         cand = _LIST_PREFIX_RE.sub("", line, count=1).strip().removeprefix("|").removesuffix("|")
         parts = [p.strip() for p in cand.split("|")]
+        if not is_bullet and not line.startswith("|") and line.count("|") < 2:
+            if not _is_recognizable_short_finding(parts):
+                continue
         if (
             len(parts) >= 2
             and parts[0].lower() in {"id", "finding", "finding id"}
@@ -654,16 +644,104 @@ def _validate_cache_bucket(
     return dict(raw)
 
 
+def _open_cache_dir_fd(cache_root: Path, *, vault_root: Path, create: bool) -> int | None:
+    """Open ``<cache_root>/github`` via ``O_NOFOLLOW`` outside ``vault_root``."""
+    if _is_within_dir(cache_root, vault_root) or _is_within_dir(cache_root / "github", vault_root):
+        raise OSError(errno.EACCES, "cache directory resolves inside REFINERY_VAULT")
+    try:
+        resolved_root = cache_root.resolve(strict=False)
+    except (OSError, RuntimeError) as exc:
+        raise OSError(errno.ELOOP, "cache directory could not be resolved safely") from exc
+    if resolved_root.is_symlink() or _is_within_dir(resolved_root, vault_root):
+        raise OSError(errno.EACCES, "cache directory resolves inside REFINERY_VAULT")
+
+    if create:
+        resolved_root.mkdir(parents=True, exist_ok=True)
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        root_fd = os.open(resolved_root, dir_flags)
+    except FileNotFoundError:
+        if not create:
+            return None
+        raise
+
+    gh_fd: int | None = None
+    try:
+        canon_root = resolved_root.resolve(strict=True)
+        if _is_within_dir(canon_root, vault_root):
+            raise OSError(errno.EACCES, "cache directory resolves inside REFINERY_VAULT")
+        verify_root = os.open(canon_root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            if not os.path.sameopenfile(root_fd, verify_root):
+                raise OSError(errno.EACCES, "cache directory changed during validation")
+        finally:
+            os.close(verify_root)
+
+        try:
+            gh_fd = os.open("github", dir_flags, dir_fd=root_fd)
+        except FileNotFoundError:
+            if not create:
+                return None
+            try:
+                os.mkdir("github", 0o755, dir_fd=root_fd)
+            except FileExistsError:
+                pass
+            gh_fd = os.open("github", dir_flags, dir_fd=root_fd)
+
+        canon_gh = (canon_root / "github").resolve(strict=True)
+        if _is_within_dir(canon_gh, vault_root):
+            raise OSError(errno.EACCES, "cache subdirectory resolves inside REFINERY_VAULT")
+        verify_gh = os.open(canon_gh, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            if not os.path.sameopenfile(gh_fd, verify_gh):
+                raise OSError(errno.EACCES, "cache subdirectory changed during validation")
+        finally:
+            os.close(verify_gh)
+        result_fd = gh_fd
+        gh_fd = None
+        return result_fd
+    finally:
+        if gh_fd is not None:
+            os.close(gh_fd)
+        os.close(root_fd)
+
+
+def _verify_cache_dir_fd(cache_root: Path, gh_fd: int, *, vault_root: Path) -> None:
+    """Re-verify ``gh_fd`` still matches ``<cache_root>/github`` outside ``vault_root``."""
+    check_fd = _open_cache_dir_fd(cache_root, vault_root=vault_root, create=False)
+    if check_fd is None:
+        raise OSError(errno.EACCES, "cache directory vanished before commit")
+    try:
+        if not os.path.sameopenfile(gh_fd, check_fd):
+            raise OSError(errno.EACCES, "cache directory changed before commit")
+    finally:
+        os.close(check_fd)
+
+
 def _load_cache(
-    cache_path: Path, *, project: str, repo: str
+    cache_root: Path, filename: str, *, vault_root: Path, project: str, repo: str
 ) -> dict[str, dict[str, dict[str, Any]]]:
     empty: dict[str, dict[str, dict[str, Any]]] = {"issues": {}, "pulls": {}}
+    gh_fd: int | None = None
+    file_fd: int | None = None
     try:
-        if cache_path.is_symlink() or not cache_path.is_file():
+        gh_fd = _open_cache_dir_fd(cache_root, vault_root=vault_root, create=False)
+        if gh_fd is None:
             return empty
-        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+        file_fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=gh_fd)
+        if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+            return empty
+        chunks: list[bytes] = []
+        while chunk := os.read(file_fd, 65536):
+            chunks.append(chunk)
+        raw = json.loads(b"".join(chunks).decode("utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError):
         return empty
+    finally:
+        if file_fd is not None:
+            os.close(file_fd)
+        if gh_fd is not None:
+            os.close(gh_fd)
     if not (
         isinstance(raw, dict)
         and raw.get("schema") == CACHE_SCHEMA
@@ -678,9 +756,15 @@ def _load_cache(
 
 
 def _save_cache(
-    cache_path: Path, *, project: str, repo: str, cache: dict[str, dict[str, dict[str, Any]]]
+    cache_root: Path,
+    filename: str,
+    *,
+    vault_root: Path,
+    project: str,
+    repo: str,
+    cache: dict[str, dict[str, dict[str, Any]]],
 ) -> None:
-    serialized = json.dumps(
+    payload = json.dumps(
         {
             "schema": CACHE_SCHEMA,
             "refinery_version": __version__,
@@ -690,27 +774,46 @@ def _save_cache(
         },
         sort_keys=True,
         ensure_ascii=True,
-    )
-    tmp_path: Path | None = None
+    ).encode("utf-8")
+    gh_fd: int | None = None
+    tmp_name: str | None = None
     try:
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f".{cache_path.name}.", suffix=".tmp", dir=cache_path.parent
-        )
-        tmp_path = Path(tmp_name)
+        gh_fd = _open_cache_dir_fd(cache_root, vault_root=vault_root, create=True)
+        assert gh_fd is not None
+        open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        fd: int | None = None
+        for _ in range(32):
+            cand = f".{filename}.{secrets.token_hex(8)}.tmp"
+            try:
+                fd = os.open(cand, open_flags, 0o600, dir_fd=gh_fd)
+                tmp_name = cand
+                break
+            except FileExistsError:
+                continue
+        if fd is None or tmp_name is None:
+            raise OSError(errno.EEXIST, "could not allocate cache temporary file")
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(serialized)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp_path, cache_path)
-            tmp_path = None
+            view = memoryview(payload)
+            while view:
+                written = os.write(fd, view)
+                view = view[written:]
+            os.fsync(fd)
         finally:
-            if tmp_path is not None:
-                tmp_path.unlink(missing_ok=True)
+            os.close(fd)
+        _verify_cache_dir_fd(cache_root, gh_fd, vault_root=vault_root)
+        os.rename(tmp_name, filename, src_dir_fd=gh_fd, dst_dir_fd=gh_fd)
+        tmp_name = None
     except OSError as exc:
         reason = exc.strerror or type(exc).__name__
         sys.stderr.write(f"tf-refinery collect github: warning: could not write cache ({reason})\n")
+    finally:
+        if tmp_name is not None and gh_fd is not None:
+            try:
+                os.unlink(tmp_name, dir_fd=gh_fd)
+            except OSError:
+                pass
+        if gh_fd is not None:
+            os.close(gh_fd)
 
 
 def collect_github(
@@ -727,10 +830,13 @@ def collect_github(
     resolved_cache = (
         Path(os.path.expanduser(str(cache_dir))) if cache_dir is not None else default_cache_dir()
     )
-    cache_path = resolved_cache / "github" / f"{project}.json"
-    if _is_within_dir(cache_path, vault_path):
+    cache_filename = f"{project}.json"
+    cache_path = resolved_cache / "github" / cache_filename
+    if _is_within_dir(cache_path, vault_path) or _is_within_dir(resolved_cache, vault_path):
         raise CollectorInputError("cache directory must be outside REFINERY_VAULT")
-    cache = _load_cache(cache_path, project=project, repo=repo)
+    cache = _load_cache(
+        resolved_cache, cache_filename, vault_root=vault_path, project=project, repo=repo
+    )
 
     kit_version = _fetch_kit_version(repo)
     raw_issues = _gh_list("issue", repo, "number,title,state,labels,updatedAt")
@@ -979,7 +1085,14 @@ def collect_github(
             k: v for k, v in cache["pulls"].items() if current_pr_keys.get(k) == v["updated_at"]
         },
     }
-    _save_cache(cache_path, project=project, repo=repo, cache=pruned_cache)
+    _save_cache(
+        resolved_cache,
+        cache_filename,
+        vault_root=vault_path,
+        project=project,
+        repo=repo,
+        cache=pruned_cache,
+    )
 
     return {
         "schema": SCHEMA,

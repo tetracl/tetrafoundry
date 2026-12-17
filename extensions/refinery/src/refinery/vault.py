@@ -589,20 +589,35 @@ def _parse_feedback_lines(raw_bytes: bytes) -> list[dict[str, Any]]:
     return items
 
 
+def _vault_key(refinery_root: Path) -> str:
+    return hashlib.sha256(str(refinery_root).encode("utf-8")).hexdigest()[:16]
+
+
+def _vault_key_for_vault(vault: Path) -> str:
+    vault_root = Path(os.path.expanduser(str(vault))).resolve(strict=False)
+    refinery_root = (vault_root / "Refinery").resolve(strict=False)
+    return _vault_key(refinery_root)
+
+
 def _append_feedback_item(
-    state_dir: Path, item: dict[str, Any], *, vault_root: Path | None = None
+    state_dir: Path,
+    item: dict[str, Any],
+    *,
+    vault_root: Path | None = None,
+    vault_key: str | None = None,
 ) -> bool:
     """Persist ``item`` idempotently by ``id``; return ``True`` if newly appended."""
+    stored = {**item, "vault": vault_key} if vault_key is not None else dict(item)
     with _file_lock(state_dir, vault_root=vault_root) as dir_fd:
         snap = _read_regular_file_fd(dir_fd, _FEEDBACK_FILENAME)
         existing_bytes = snap[0] if snap is not None else b""
         if existing_bytes:
             existing_items = _parse_feedback_lines(existing_bytes)
-            if any(entry.get("id") == item["id"] for entry in existing_items):
+            if any(entry.get("id") == stored["id"] for entry in existing_items):
                 return False
             if not existing_bytes.endswith(b"\n"):
                 existing_bytes += b"\n"
-        line = json.dumps(item, ensure_ascii=True, sort_keys=True).encode("utf-8") + b"\n"
+        line = json.dumps(stored, ensure_ascii=True, sort_keys=True).encode("utf-8") + b"\n"
         _atomic_write_state_bytes_fd(dir_fd, _FEEDBACK_FILENAME, existing_bytes + line)
         return True
 
@@ -771,6 +786,7 @@ def write_note(
     initial_bytes = initial[0] if initial is not None else None
     initial_mode: int | None = initial[1] if initial is not None else None
 
+    vault_key = _vault_key(refinery_root)
     edited = False
     feedback_item: dict[str, Any] | None = None
     if initial_bytes is None:
@@ -793,7 +809,8 @@ def write_note(
                 ) from exc
             edited = True
             digest_seed = (
-                f"{rel_posix}\0{region}\0v{prev_version}\0{stored_sha}\0{actual_sha}\0{edited_text}"
+                f"{vault_key}\0{rel_posix}\0{region}\0v{prev_version}\0"
+                f"{stored_sha}\0{actual_sha}\0{edited_text}"
             ).encode()
             feedback_item = {
                 "id": f"edit-{hashlib.sha256(digest_seed).hexdigest()[:12]}",
@@ -825,7 +842,11 @@ def write_note(
             label="note",
         )
         persist_fn = (
-            (lambda: _append_feedback_item(resolved_state, feedback_item, vault_root=vault_root))
+            (
+                lambda: _append_feedback_item(
+                    resolved_state, feedback_item, vault_root=vault_root, vault_key=vault_key
+                )
+            )
             if feedback_item is not None
             else None
         )
@@ -879,7 +900,7 @@ def attach_svg(
     resolved_state = _resolve_state_dir(state_dir, vault_root=vault_root)
     _check_no_conflicts_path(target)
 
-    vault_key = hashlib.sha256(str(refinery_root).encode("utf-8")).hexdigest()[:16]
+    vault_key = _vault_key(refinery_root)
     entry_key = f"{vault_key}:{rel_posix}"
 
     parent_fd = _open_refinery_parent_fd(vault_root, rel_posix, create=False)
@@ -956,14 +977,32 @@ def attach_svg(
     }
 
 
-def load_feedback_items(state_dir: Path | None = None) -> list[dict[str, Any]]:
-    """Load persisted edit-feedback items from the Refinery state directory."""
+def load_feedback_items(
+    state_dir: Path | None = None, *, vault: Path | None = None
+) -> list[dict[str, Any]]:
+    """Load persisted edit-feedback items, optionally filtered to ``vault``."""
     resolved_state = _resolve_state_dir(state_dir)
-    fb_path = resolved_state / _FEEDBACK_FILENAME
-    if not fb_path.exists():
+    if not resolved_state.exists():
         return []
     try:
-        raw = fb_path.read_bytes()
-    except OSError as exc:
+        dir_fd = _open_state_dir_fd(resolved_state, create=False)
+    except FileNotFoundError:
+        return []
+    except (OSError, VaultSafetyError) as exc:
         raise VaultInputError("cannot read feedback store") from exc
-    return _parse_feedback_lines(raw)
+    try:
+        snap = _read_regular_file_fd(dir_fd, _FEEDBACK_FILENAME)
+    except (OSError, VaultSafetyError, VaultConflictError) as exc:
+        raise VaultInputError("cannot read feedback store") from exc
+    finally:
+        os.close(dir_fd)
+    if snap is None:
+        return []
+    entries = _parse_feedback_lines(snap[0])
+    target_key = _vault_key_for_vault(vault) if vault is not None else None
+    result: list[dict[str, Any]] = []
+    for entry in entries:
+        if target_key is not None and entry.get("vault") != target_key:
+            continue
+        result.append({k: v for k, v in entry.items() if k != "vault"})
+    return result

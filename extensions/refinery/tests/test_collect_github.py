@@ -758,3 +758,82 @@ def test_collect_github_adr_0002_trailing_attribution_and_fake_gh_field_projecti
         check=False,
     )
     assert missing_json.returncode == 1
+
+
+def test_collect_github_cache_symlink_anchoring_and_review_parser_hardening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """GA6 O_NOFOLLOW cache anchoring / vault revalidation and GA11 container fences & 1-pipe."""
+    import refinery.collect as collect_mod
+    from refinery.collect import collect_github, parse_review_comment
+
+    # GA11: list/blockquote-prefixed fenced examples must not produce findings or hide real ones.
+    fenced_body = (
+        "## Review Round 1\n"
+        "- ```markdown\n"
+        "  F0 | blocking | a.py:1 | Example only | confirmed\n"
+        "  ```\n"
+        "> ```text\n"
+        "> F9 | blocking | b.py:2 | Quoted example | confirmed\n"
+        "> ```\n"
+        "- `F1` | should-fix | c.py:3 | Real bug | confirmed\n"
+    )
+    findings, unparsed = parse_review_comment(fenced_body)
+    assert findings == [{"id": "F1", "severity": "should-fix", "status": "confirmed"}]
+    assert unparsed == 0
+
+    # GA11: recognizable malformed 1-pipe finding lines count in unparsed_review_lines; prose != 1.
+    malformed_body = "## Review Round 1\nF1 | blocking\n`A-F2` | should-fix\nUse a | b in Python.\n"
+    m_findings, m_unparsed = parse_review_comment(malformed_body)
+    assert m_findings == [] and m_unparsed == 2
+
+    # GA6: swapping cache_dir/github to a symlink inside REFINERY_VAULT mid-run must not write
+    # into the vault and must warn cleanly while returning valid records.
+    vault_copy = tmp_path / "vault"
+    shutil.copytree(FIXTURES_DIR / "vault", vault_copy)
+    (vault_copy / "Private").mkdir()
+    before_vault = sorted(p.relative_to(vault_copy) for p in vault_copy.rglob("*"))
+
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    monkeypatch.setenv("PATH", f"{FIXTURES_DIR / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("FAKE_GH_FIXTURES", str(FIXTURES_DIR))
+
+    real_gh_list = collect_mod._gh_list
+    swapped = False
+
+    def _swap_github_subdir(*args: Any, **kwargs: Any) -> list[Any]:
+        nonlocal swapped
+        if not swapped:
+            swapped = True
+            (cache_dir / "github").symlink_to(vault_copy / "Private", target_is_directory=True)
+        return real_gh_list(*args, **kwargs)
+
+    monkeypatch.setattr(collect_mod, "_gh_list", _swap_github_subdir)
+    res = collect_github(vault_copy, "example", cache_dir=cache_dir)
+    err = capsys.readouterr().err
+    assert res["schema"] == "refinery.records/1"
+    assert "warning" in err.lower() and "cache" in err.lower()
+    assert sorted(p.relative_to(vault_copy) for p in vault_copy.rglob("*")) == before_vault
+    assert list((vault_copy / "Private").iterdir()) == []
+
+    # GA6: swapping cache_dir itself to a symlink into REFINERY_VAULT mid-run is also caught.
+    cache_dir2 = tmp_path / "cache2"
+    cache_dir2.mkdir()
+    swapped2 = False
+
+    def _swap_cache_root(*args: Any, **kwargs: Any) -> list[Any]:
+        nonlocal swapped2
+        if not swapped2:
+            swapped2 = True
+            cache_dir2.rmdir()
+            cache_dir2.symlink_to(vault_copy / "Private", target_is_directory=True)
+        return real_gh_list(*args, **kwargs)
+
+    monkeypatch.setattr(collect_mod, "_gh_list", _swap_cache_root)
+    res2 = collect_github(vault_copy, "example", cache_dir=cache_dir2)
+    err2 = capsys.readouterr().err
+    assert res2["schema"] == "refinery.records/1"
+    assert "warning" in err2.lower() and "cache" in err2.lower()
+    assert sorted(p.relative_to(vault_copy) for p in vault_copy.rglob("*")) == before_vault
+    assert list((vault_copy / "Private").iterdir()) == []
