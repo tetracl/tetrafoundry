@@ -49,7 +49,12 @@ _CONFLICT_PATTERNS = (
 )
 
 _RegionSpan = tuple[int, int, int, str, bytes]
-_FileSnapshot = tuple[bytes, int, tuple[int, int]]
+_FileMeta = tuple[int, int, int, int, int]
+_FileSnapshot = tuple[bytes, int, _FileMeta]
+
+
+def _stat_meta(st: os.stat_result) -> _FileMeta:
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 class VaultInputError(ValueError):
@@ -346,13 +351,17 @@ def _read_regular_file_fd(parent_fd: int, filename: str) -> _FileSnapshot | None
             raise VaultSafetyError("target path is a symlink or special file") from exc
         raise
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
+        st_before = os.fstat(fd)
+        if not stat.S_ISREG(st_before.st_mode):
             raise VaultSafetyError("target path is not a regular file")
         chunks: list[bytes] = []
         while chunk := os.read(fd, 65536):
             chunks.append(chunk)
-        return b"".join(chunks), stat.S_IMODE(st.st_mode), (st.st_dev, st.st_ino)
+        st_after = os.fstat(fd)
+        meta_after = _stat_meta(st_after)
+        if meta_after != _stat_meta(st_before):
+            raise VaultConflictError("target changed during read")
+        return b"".join(chunks), stat.S_IMODE(st_after.st_mode), meta_after
     finally:
         os.close(fd)
 
@@ -429,7 +438,7 @@ def _commit_staged_file(
             current = _read_regular_file_fd(parent_fd, target_name)
             if current is None:
                 raise VaultConflictError(f"{label} was removed between read and write")
-            current_bytes, _, read_dev_ino = current
+            current_bytes, _, read_meta = current
             if current_bytes != initial_bytes:
                 raise VaultConflictError(f"{label} changed between read and write")
             try:
@@ -438,8 +447,8 @@ def _commit_staged_file(
                 raise VaultConflictError(f"{label} was removed during final read") from exc
             if not stat.S_ISREG(dir_st.st_mode):
                 raise VaultSafetyError("target path is not a regular file")
-            if (dir_st.st_dev, dir_st.st_ino) != read_dev_ino:
-                raise VaultConflictError(f"{label} was replaced during final read")
+            if _stat_meta(dir_st) != read_meta:
+                raise VaultConflictError(f"{label} was modified or replaced during final read")
             os.rename(tmp_name, target_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
             tmp_name = None
         else:
@@ -637,10 +646,26 @@ def _load_attachments_index_checked(
 
 def _set_attachment_hash(
     state_dir: Path, entry_key: str, sha: str, *, vault_root: Path | None = None
-) -> None:
+) -> bool:
     with _file_lock(state_dir, vault_root=vault_root) as dir_fd:
         index = _read_attachments_index_fd(dir_fd)
         index[entry_key] = sha
+        payload = (json.dumps(index, indent=2, sort_keys=True, ensure_ascii=True) + "\n").encode(
+            "utf-8"
+        )
+        _atomic_write_state_bytes_fd(dir_fd, _ATTACHMENTS_FILENAME, payload)
+        return True
+
+
+def _restore_attachment_hash(
+    state_dir: Path, entry_key: str, prev_sha: str | None, *, vault_root: Path | None = None
+) -> None:
+    with _file_lock(state_dir, vault_root=vault_root) as dir_fd:
+        index = _read_attachments_index_fd(dir_fd)
+        if prev_sha is None:
+            index.pop(entry_key, None)
+        else:
+            index[entry_key] = prev_sha
         payload = (json.dumps(index, indent=2, sort_keys=True, ensure_ascii=True) + "\n").encode(
             "utf-8"
         )
@@ -883,7 +908,16 @@ def attach_svg(
 
     target_lock = f".target-{hashlib.sha256(entry_key.encode()).hexdigest()[:16]}.lock"
     with _file_lock(resolved_state, target_lock, vault_root=vault_root):
-        _load_attachments_index_checked(resolved_state, vault_root=vault_root)
+        locked_index = _load_attachments_index_checked(resolved_state, vault_root=vault_root)
+        prev_stored_sha: str | None = None
+        if existed:
+            assert initial_bytes is not None
+            current_sha = hashlib.sha256(initial_bytes).hexdigest()
+            prev_stored_sha = locked_index.get(entry_key)
+            if prev_stored_sha is None or current_sha != prev_stored_sha:
+                raise VaultSafetyError(
+                    f"refusing to overwrite unowned or modified file: {rel_posix}"
+                )
         _precheck_before_stage(
             vault,
             vault_root,
@@ -903,8 +937,13 @@ def attach_svg(
             initial_bytes=initial_bytes,
             mode=initial_mode,
             label="attachment",
+            before_commit=lambda: _set_attachment_hash(
+                resolved_state, entry_key, new_sha, vault_root=vault_root
+            ),
+            rollback_commit=lambda: _restore_attachment_hash(
+                resolved_state, entry_key, prev_stored_sha, vault_root=vault_root
+            ),
         )
-        _set_attachment_hash(resolved_state, entry_key, new_sha, vault_root=vault_root)
 
     return {
         "schema": SCHEMA,

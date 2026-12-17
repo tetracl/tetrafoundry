@@ -133,13 +133,13 @@ def _strip_html_comments(lines: list[tuple[str, bool]]) -> list[tuple[str, bool]
 
 
 def _clean_section_body(lines: list[tuple[str, bool]]) -> str:
-    """Strip non-fenced HTML comments, trim whitespace, and drop trailing agent footer."""
+    """Strip non-fenced HTML comments, trim whitespace, and stop at any standalone agent footer."""
     cleaned = _strip_html_comments(lines)
     end = len(cleaned)
-    while end > 0 and not cleaned[end - 1][0].strip():
-        end -= 1
-    if end > 0 and not cleaned[end - 1][1] and cleaned[end - 1][0].strip() == AGENT_SESSION_FOOTER:
-        end -= 1
+    for idx, (line, in_fence) in enumerate(cleaned):
+        if not in_fence and line.strip() == AGENT_SESSION_FOOTER:
+            end = idx
+            break
     return "\n".join(line for line, _in_fence in cleaned[:end]).strip()
 
 
@@ -217,6 +217,9 @@ def parse_summary(text: str) -> dict[str, Any]:
             continue
 
         if current_key is not None:
+            if line.strip() == AGENT_SESSION_FOOTER:
+                current_key = None
+                continue
             captured[current_key].append((line, False))
 
     valid_indices = _longest_in_order(seen_order)
