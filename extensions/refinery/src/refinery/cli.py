@@ -21,8 +21,6 @@ from refinery.distill import (
     DistillInputError,
     distill_candidates,
     load_candidates,
-    load_fact_sheet_exact,
-    load_records_safe,
 )
 from refinery.registry import RegistryError, load_projects
 from refinery.summary import parse_summary
@@ -195,10 +193,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         candidates_path = Path(args.candidates)
         try:
             candidates_doc = load_candidates(candidates_path)
-            fact_pairs = [
-                (load_fact_sheet_exact(Path(p)), Path(p).resolve().parent) for p in args.facts
-            ]
-            records = load_records_safe(Path(args.records)) if args.records is not None else None
+            fact_pairs = [(load_fact_sheet(Path(p)), Path(p).resolve().parent) for p in args.facts]
+            records = load_records(Path(args.records)) if args.records is not None else None
             result = distill_candidates(
                 candidates_doc,
                 [sheet for sheet, _ in fact_pairs],
