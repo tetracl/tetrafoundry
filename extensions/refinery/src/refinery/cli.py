@@ -9,9 +9,30 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from refinery.claims import (
+    ClaimsInputError,
+    ClaimsToolError,
+    check_claims,
+    load_fact_sheet,
+    load_records,
+)
 from refinery.collect import CollectorError, CollectorInputError, collect_github
+from refinery.distill import (
+    DistillInputError,
+    distill_candidates,
+    load_candidates,
+    load_fact_sheet_exact,
+    load_records_safe,
+)
 from refinery.registry import RegistryError, load_projects
 from refinery.summary import parse_summary
+from refinery.vault import (
+    VaultConflictError,
+    VaultInputError,
+    VaultSafetyError,
+    attach_svg,
+    write_note,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -53,6 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_dist = subparsers.add_parser("distill", help="Route candidates into main, appendix, dropped.")
     p_dist.add_argument("candidates", help="Path to a refinery.candidates/1 JSON file.")
     p_dist.add_argument("--facts", action="extend", nargs="+", required=True, help="Fact files.")
+    p_dist.add_argument("--records", default=None, help="Optional refinery.records/1 file.")
     return parser
 
 
@@ -109,16 +131,90 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         print(json.dumps(result, indent=2, ensure_ascii=True))
         return 0
-    pending = {
-        ("check-claims", None): "M2.T4",
-        ("note", "write"): "M2.T5",
-        ("note", "attach"): "M2.T5",
-        ("distill", None): "M2.T6",
-    }
-    subcmd = getattr(args, "collect_command", None) or getattr(args, "note_command", None)
-    task = pending.get((args.command, subcmd))
-    if task is not None:
-        name = f"{args.command} {subcmd}" if subcmd else args.command
-        print(f"tf-refinery {name} is implemented in {task}", file=sys.stderr)
-        return 1
+    if args.command == "check-claims":
+        draft_path = Path(args.draft)
+        try:
+            draft_text = draft_path.read_text(encoding="utf-8-sig")
+            fact_pairs = [(load_fact_sheet(Path(p)), Path(p).resolve().parent) for p in args.facts]
+            records = load_records(Path(args.records)) if args.records is not None else None
+            result = check_claims(
+                draft_text,
+                [sheet for sheet, _ in fact_pairs],
+                records,
+                base_dir=draft_path.resolve().parent,
+                fact_dirs=fact_pairs,
+            )
+        except (ClaimsInputError, OSError, UnicodeDecodeError) as exc:
+            print(f"tf-refinery check-claims: {exc}", file=sys.stderr)
+            return 2
+        except ClaimsToolError as exc:
+            print(f"tf-refinery check-claims: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(result, indent=2, ensure_ascii=True))
+        return 0 if all(c["resolved"] for c in result["claims"]) else 1
+    if args.command == "note" and args.note_command == "write":
+        raw_state = os.environ.get("REFINERY_STATE_DIR", "").strip()
+        state_dir = Path(os.path.expanduser(raw_state)) if raw_state else None
+        try:
+            vault = _resolve_vault()
+            content_text = Path(args.content).read_text(encoding="utf-8-sig")
+        except (RegistryError, OSError, UnicodeDecodeError) as exc:
+            print(f"tf-refinery note write: {exc}", file=sys.stderr)
+            return 2
+        try:
+            result = write_note(vault, args.path, args.region, content_text, state_dir=state_dir)
+        except VaultSafetyError as exc:
+            print(f"tf-refinery note write: {exc}", file=sys.stderr)
+            return 3
+        except VaultInputError as exc:
+            print(f"tf-refinery note write: {exc}", file=sys.stderr)
+            return 2
+        except (VaultConflictError, OSError) as exc:
+            print(f"tf-refinery note write: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(result, indent=2, ensure_ascii=True))
+        return 0
+    if args.command == "note" and args.note_command == "attach":
+        raw_state = os.environ.get("REFINERY_STATE_DIR", "").strip()
+        state_dir = Path(os.path.expanduser(raw_state)) if raw_state else None
+        try:
+            vault = _resolve_vault()
+            result = attach_svg(vault, args.path, Path(args.svg), state_dir=state_dir)
+        except VaultSafetyError as exc:
+            print(f"tf-refinery note attach: {exc}", file=sys.stderr)
+            return 3
+        except (RegistryError, VaultInputError) as exc:
+            print(f"tf-refinery note attach: {exc}", file=sys.stderr)
+            return 2
+        except (VaultConflictError, OSError) as exc:
+            print(f"tf-refinery note attach: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(result, indent=2, ensure_ascii=True))
+        return 0
+    if args.command == "distill":
+        candidates_path = Path(args.candidates)
+        try:
+            candidates_doc = load_candidates(candidates_path)
+            fact_pairs = [
+                (load_fact_sheet_exact(Path(p)), Path(p).resolve().parent) for p in args.facts
+            ]
+            records = load_records_safe(Path(args.records)) if args.records is not None else None
+            result = distill_candidates(
+                candidates_doc,
+                [sheet for sheet, _ in fact_pairs],
+                records,
+                base_dir=candidates_path.resolve().parent,
+                fact_dirs=fact_pairs,
+            )
+        except (DistillInputError, ClaimsInputError, UnicodeError) as exc:
+            print(f"tf-refinery distill: {exc}", file=sys.stderr)
+            return 2
+        except OSError as exc:
+            print(f"tf-refinery distill: {exc.strerror or type(exc).__name__}", file=sys.stderr)
+            return 2
+        except ClaimsToolError as exc:
+            print(f"tf-refinery distill: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(result, indent=2, ensure_ascii=True))
+        return 0
     return 2
