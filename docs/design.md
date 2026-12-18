@@ -75,9 +75,11 @@ not in this repository.
     for safety (sections 11 and 15).
 3.5 Times are UTC, written in ISO 8601 with seconds, for example
     `2026-12-08T07:00:00Z`.
-3.6 Refinery reads GitHub only through the `gh` command and repositories only
-    through `git`. Its only write to GitHub is the Lessons pull request of
-    section 17, and only for a project whose registry entry allows it.
+3.6 Refinery reads GitHub only through the `gh` command and repository
+    contents only through `git`; local draft/bundle assets and figures are
+    read from their explicit input directories (ADR-0006). Its only write to
+    GitHub is the Lessons pull request of section 17, and only for a project
+    whose registry entry allows it.
 3.7 Refinery writes in the vault only under `Refinery/`, and only through the
     vault writer of section 11.
 3.8 Nothing Refinery writes contains a secret, a host name or an absolute
@@ -333,8 +335,11 @@ without a model.
      "milestones": [{"id": "M<n>", "issue": int, "title": str, "state": str,
                      "tasks_total": int, "tasks_closed": int}],
      "tasks": [TaskRecord], "explorations": [ExplorationRecord],
-     "decisions": [{"issue": int|null, "adr": str|null, "title": str,
-                    "state": "open"|"closed"}]}
+     "decisions": [{"issue": int|null, "issue_state": "open"|"closed"|null,
+                    "adr": str|null,
+                    "pr": {"number": int, "state": "open"|"closed"|"merged",
+                           "draft": bool} | null,
+                    "title": str, "state": "open"|"closed"}]}  # (ADR-0006)
 
     TaskRecord = {"id": "M<n>.T<k>", "issue": int, "title": str,
       "state": "open"|"closed", "labels": [str], "blocked_by": [int],
@@ -380,10 +385,10 @@ Keep every number in an artifact traceable to code-computed data.
     {"schema": "refinery.facts/1", "id": str, "project": str,
      "created": str, "source": str,            # collector or recipe name
      "facts": {str: number|str|bool},          # flat keys, e.g. "speedup.n2048"
-     "noise": {str: number},                   # same keys; absolute noise
+     "noise": {str: number|null},              # numeric fact keys; non-negative or null; optional when unmeasured (ADR-0005)
      "figures": [str]}
 
-    tf-refinery check-claims <draft.md> --facts <file>... [--records <file>]
+    tf-refinery check-claims <draft.md> --facts <file>... [--records <file>] [--repo <dir>]  # (ADR-0006)
         # prints refinery.claims/1; exit 0 if all claims resolve, else 1
 
     {"schema": "refinery.claims/1",
@@ -399,8 +404,11 @@ Keep every number in an artifact traceable to code-computed data.
   a handle, ordinals in list markers, and numbers inside code spans quoted
   from the source.
 - A handle resolves when its target exists: `pr:`, `issue:` in the records,
-  `fact:` in a fact sheet, `run:` in the run index, `file:` at the cited
-  commit, `fig:` on disk.
+  `fact:` in a fact sheet, `run:` in the run index, `commit:` and
+  commit-cited `file:` strictly through `git` against `--repo` (or the draft
+  directory when it is a git root), uncited `file:` only against local
+  draft/bundle assets (never untracked files inside a git repository), and
+  `fig:` on disk (ADR-0006).
 - A comparison word (faster, slower, larger, smaller, improves, regresses)
   resolves only when the same sentence carries a resolved number or a `fact:`
   handle.
@@ -467,31 +475,40 @@ Artifact skeleton, in this order:
 
 Routing:
 
-    tf-refinery distill <candidates.json> --facts <file>...
+    tf-refinery distill <candidates.json> --facts <file>... [--records <file>] [--repo <dir>]  # (ADR-0005, ADR-0006)
         # prints refinery.routing/1
 
-    candidates.json, schema refinery.candidates/1:
-    [{"id": str, "text": str, "affects": [str],
-      "changes_decision": "yes"|"no"|"unclear",
-      "effect_key": str|null, "evidence": [str]}]
+    candidates.json, schema refinery.candidates/1:  # (ADR-0005)
+    {"schema": "refinery.candidates/1",
+     "candidates": [{"id": str, "text": str, "affects": [str],
+                     "changes_decision": "yes"|"no"|"unclear",
+                     "effect_key": str|null, "evidence": [str]}]}
 
-    refinery.routing/1: {"main": [id], "appendix": [id], "dropped": [id],
-                         "reasons": {id: str}}
+    refinery.routing/1: {"schema": "refinery.routing/1", "main": [id],
+                         "appendix": [id], "dropped": [id],
+                         "reasons": {id: str}}  # (ADR-0005)
 
 ### Behaviour and invariants
 - `affects` and `changes_decision` are scored by the host's model, in
   structured output, before `distill` runs. `effect_key` names a fact whose
   value and noise `distill` reads itself.
 - A point goes to **main** when all of these hold: `affects` is not empty;
-  `changes_decision` is `yes`; the effect is larger than its noise, or there
-  is no effect key; and every evidence handle resolves.
+  `changes_decision` is `yes`; the effect is larger than its noise (where
+  `noise: null` or an omitted noise key on a numeric fact is treated as
+  unmeasured so any nonzero `|v| > 0` qualifies), or there is no effect key;
+  and every evidence handle resolves (ADR-0005).
 - A point goes to the **appendix** when `affects` is not empty and its
   evidence resolves, but it does not qualify for main. At most 3 points; if
   more qualify, those with the larger effect-to-noise ratio are kept.
 - Everything else is **dropped**. Every dropped point is listed in
-  Provenance with its reason.
-- If more than 5 points qualify for main, the 5 with the larger
-  effect-to-noise ratio stay, and the rest move to the appendix rule.
+  Provenance with its reason; `reasons` holds only dropped candidate IDs,
+  sorted by `id` ascending (ADR-0005).
+- If more than 5 points qualify for main, the 5 with the higher deterministic
+  rank stay, and the rest move to the appendix rule. Ranking uses five tiers
+  — (1) `noise == 0` with `|v| > 0` by `|v|` descending, (2) finite
+  `noise > 0` by `|v| / noise` descending, (3) `noise` null or omitted with
+  `|v| > 0` by `|v|` descending, (4) `effect_key` is `null`, (5) missing,
+  non-numeric, or zero effect — breaking ties by `id` ascending (ADR-0005).
 - Routing is deterministic: the same inputs give the same output.
 
 ### Out of scope
@@ -519,8 +536,10 @@ computed list `needs_you`.
   whose `role` is `maintainer`. It holds, each with one line saying what is
   needed:
   - pull requests that are ready for review (not draft, checks passing);
-  - open issues labelled `decision`;
-  - open pull requests whose title starts with `ADR-`;
+  - open issues labelled `decision` (read from `decisions[].issue_state`)
+    (ADR-0006);
+  - open pull requests whose title starts with `ADR-` (read from
+    `decisions[].pr`) (ADR-0006);
   - milestones whose task issues are all closed and whose milestone issue is
     open (a gate is due or in triage);
   - tasks whose only open blockers are `decision` issues.
