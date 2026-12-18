@@ -1,6 +1,6 @@
 # ADR-0005: Align `tf-refinery distill` interface and fact-sheet `noise` semantics in design §§10, 12, and 16
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-17
 Decision issue: #58
 Raised by: M2 gate findings `GR12` / `GA1` and `GA15` (`docs/reviews/M2.md`)
@@ -57,4 +57,6 @@ Accept **Option 2**. It resolves the internal conflict between section 10 and se
 
 ## Decision
 
-> Pending maintainer decision.
+Accepted (Option 2), 2026-12-18, said to the agent in a session:
+
+> "1" (selecting option 1: "Mark ADR-0006 (Option 2) Accepted and apply its edits to docs/design.md and docs/adr/README.md in a second commit on PR #61 — and also mark ADR-0005 (Option 2) Accepted and apply its §§10/12 edits — then wait for your OK to merge")

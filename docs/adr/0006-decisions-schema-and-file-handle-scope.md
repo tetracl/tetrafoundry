@@ -1,6 +1,6 @@
 # ADR-0006: Separate decision issue/PR state in `refinery.records/1` and clarify `file:` handle scope with `--repo`
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-17
 Decision issue: #57
 Raised by: M2 gate findings `GR18` and `GA16` (`docs/reviews/M2.md`)
@@ -70,4 +70,6 @@ Accept **Option 2**. It preserves merged decision records while giving M3 `needs
 
 ## Decision
 
-> Pending formal maintainer acceptance of this ADR pull request.
+Accepted (Option 2), 2026-12-18, said to the agent in a session:
+
+> "1" (selecting option 1: "Mark ADR-0006 (Option 2) Accepted and apply its edits to docs/design.md and docs/adr/README.md in a second commit on PR #61 — and also mark ADR-0005 (Option 2) Accepted and apply its §§10/12 edits — then wait for your OK to merge")
