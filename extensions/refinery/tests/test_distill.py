@@ -435,16 +435,16 @@ def test_distill_hostname_invariance_and_handle_cache(monkeypatch: pytest.Monkey
         monkeypatch.setattr("socket.gethostname", lambda h=fake_host: h)
         assert distill_candidates(cands_doc, [facts_doc]) == expected
 
-    # Twenty candidates sharing one evidence handle invoke claims.resolve_handle only once.
+    # Twenty candidates sharing one evidence handle invoke EvidenceContext.resolve_handle once.
     calls = 0
-    real_resolve = distill_mod.resolve_handle
+    real_resolve = distill_mod.EvidenceContext.resolve_handle
 
-    def _counting_resolve(*args: Any, **kwargs: Any) -> str | None:
+    def _counting_resolve(self: Any, *args: Any, **kwargs: Any) -> str | None:
         nonlocal calls
         calls += 1
-        return real_resolve(*args, **kwargs)
+        return real_resolve(self, *args, **kwargs)
 
-    monkeypatch.setattr(distill_mod, "resolve_handle", _counting_resolve)
+    monkeypatch.setattr(distill_mod.EvidenceContext, "resolve_handle", _counting_resolve)
     many = {"schema": "refinery.candidates/1", "candidates": [_cand(f"c-{i}") for i in range(20)]}
     distill_candidates(many, [_fact_sheet({"anchor": 1.0})])
     assert calls == 1
@@ -586,3 +586,146 @@ def test_distill_cli_records_multiple_facts_and_exit_codes(
     monkeypatch.setattr("shutil.which", lambda _name: None)
     with pytest.raises(ClaimsToolError, match="git"):
         distill_candidates(load_candidates(commit_cands), [_fact_sheet({})], base_dir=tmp_path)
+
+
+def test_distill_redaction_single_validation_and_fact_key_grammar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GR15 diagnostic redaction, GA13 single validation per call, and GR5/GA9 fact grammar."""
+    import refinery.claims as claims_mod
+
+    # GR15 + A-F8/F-F2/F2-F7: private/non-home/embedded absolute paths and secret names redacted.
+    secret_tok = "ghp_1234567890abcdefghij"
+    priv_path = "/Users/alice/private/secret.json"
+    tmp_abs = "/tmp/private.json"
+    emb_abs = "input=/data/private.json"
+    c1 = _cand("c1")
+    redacted_docs: list[dict[str, Any]] = [
+        {"schema": priv_path, "candidates": []},
+        {"schema": tmp_abs, "candidates": []},
+        {"schema": "refinery.candidates/1", "candidates": [], secret_tok: 1},
+        {"schema": "refinery.candidates/1", "candidates": [{**c1, priv_path: 1}]},
+        {"schema": "refinery.candidates/1", "candidates": [{**c1, "changes_decision": secret_tok}]},
+        {"schema": "refinery.candidates/1", "candidates": [{**c1, "changes_decision": priv_path}]},
+        {"schema": "refinery.candidates/1", "candidates": [{**c1, "changes_decision": emb_abs}]},
+    ]
+    for bad in redacted_docs:
+        with pytest.raises(DistillInputError) as exc_info:
+            validate_candidates(bad)
+        msg = str(exc_info.value)
+        assert secret_tok not in msg and priv_path not in msg and tmp_abs not in msg
+        assert "/data/private.json" not in msg
+
+    with pytest.raises(ClaimsInputError) as rec_exc:
+        claims_mod.validate_records({"schema": tmp_abs})
+    assert tmp_abs not in str(rec_exc.value)
+
+    secret_file = tmp_path / f"{secret_tok}.json"
+    secret_file.write_text("{", encoding="utf-8")
+    with pytest.raises(DistillInputError) as sf_exc:
+        load_candidates(secret_file)
+    assert secret_tok not in str(sf_exc.value)
+
+    # Secret-shaped fact key is rejected during validation with redaction (A2-F8/F2-F8/GR15),
+    # and _merge_facts also redacts unsafe conflicting keys directly.
+    s_sec1 = _fact_sheet({secret_tok: 1.0}, {secret_tok: 0.1})
+    s_sec2 = _fact_sheet({secret_tok: 2.0}, {secret_tok: 0.1})
+    with pytest.raises(ClaimsInputError) as val_sec_exc:
+        distill_candidates({"schema": "refinery.candidates/1", "candidates": []}, [s_sec1, s_sec2])
+    assert secret_tok not in str(val_sec_exc.value)
+    with pytest.raises(DistillInputError) as conf_exc:
+        distill_mod._merge_facts([s_sec1, s_sec2])
+    assert secret_tok not in str(conf_exc.value)
+
+    # Duplicate JSON key carrying a private path is redacted (GR15).
+    dup_priv = tmp_path / "dup_priv.json"
+    dup_priv.write_text(
+        f'{{"{priv_path}": 1, "{priv_path}": 2}}',
+        encoding="utf-8",
+    )
+    with pytest.raises(DistillInputError) as dup_exc:
+        load_candidates(dup_priv)
+    assert priv_path not in str(dup_exc.value)
+
+    # GR5/GA9: invalid fact keys in effect_key rejected; invalid fact: handles stay unresolved.
+    for bad_ek in ("k+extra", "time:avg"):
+        with pytest.raises(DistillInputError):
+            validate_candidates(
+                {"schema": "refinery.candidates/1", "candidates": [_cand("c1", effect_key=bad_ek)]}
+            )
+    bad_ev = distill_candidates(
+        {
+            "schema": "refinery.candidates/1",
+            "candidates": [_cand("c-bad", evidence=["fact:anchor+extra", "fact:anchor:avg"])],
+        },
+        [_fact_sheet({"anchor": 1.0})],
+    )
+    assert bad_ev["dropped"] == ["c-bad"]
+
+    # GA13: validate_fact_sheet and validate_records run once per distill_candidates invocation
+    # regardless of how many distinct evidence handles are resolved.
+    val_fact_calls = 0
+    val_rec_calls = 0
+    real_val_fact = claims_mod.validate_fact_sheet
+    real_val_rec = claims_mod.validate_records
+
+    def _count_fact(*a: Any, **kw: Any) -> dict[str, Any]:
+        nonlocal val_fact_calls
+        val_fact_calls += 1
+        return real_val_fact(*a, **kw)
+
+    def _count_rec(*a: Any, **kw: Any) -> dict[str, Any]:
+        nonlocal val_rec_calls
+        val_rec_calls += 1
+        return real_val_rec(*a, **kw)
+
+    monkeypatch.setattr(claims_mod, "validate_fact_sheet", _count_fact)
+    monkeypatch.setattr(claims_mod, "validate_records", _count_rec)
+    sheet = _fact_sheet({f"k{i}": float(i + 1) for i in range(15)})
+    recs = {
+        "schema": "refinery.records/1",
+        "project": "example",
+        "milestones": [],
+        "tasks": [{"id": f"M2.T{i}", "issue": i + 1, "pr": {"number": i + 100}} for i in range(5)],
+        "explorations": [],
+        "decisions": [],
+    }
+    distinct_cands = [
+        _cand(f"c-{i}", effect_key=f"k{i}", evidence=[f"fact:k{i}", f"pr:{100 + (i % 5)}"])
+        for i in range(15)
+    ]
+    distill_candidates(
+        {"schema": "refinery.candidates/1", "candidates": distinct_cands}, [sheet], recs
+    )
+    assert val_fact_calls == 1 and val_rec_calls == 1
+
+    # A2-F15: CLI invocations of check-claims and distill validate each input once end-to-end.
+    import refinery.cli as cli_mod
+
+    f_path, r_path = tmp_path / "once_f.json", tmp_path / "once_r.json"
+    c_path, d_path = tmp_path / "once_c.json", tmp_path / "once_d.md"
+    f_path.write_text(json.dumps(_fact_sheet({"k": 2.0})), encoding="utf-8")
+    r_path.write_text(json.dumps(recs), encoding="utf-8")
+    c_path.write_text(
+        json.dumps(
+            {"schema": "refinery.candidates/1", "candidates": [_cand("c1", evidence=["fact:k"])]}
+        ),
+        encoding="utf-8",
+    )
+    d_path.write_text("Speedup is 2 (fact:k).\n", encoding="utf-8")
+
+    val_fact_calls = val_rec_calls = 0
+    assert (
+        cli_mod.main(["distill", str(c_path), "--facts", str(f_path), "--records", str(r_path)])
+        == 0
+    )
+    assert val_fact_calls == 1 and val_rec_calls == 1
+
+    val_fact_calls = val_rec_calls = 0
+    assert (
+        cli_mod.main(
+            ["check-claims", str(d_path), "--facts", str(f_path), "--records", str(r_path)]
+        )
+        == 0
+    )
+    assert val_fact_calls == 1 and val_rec_calls == 1

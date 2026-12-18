@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import Any
 
 SCHEMA = "refinery.summary/1"
@@ -82,9 +83,9 @@ def _match_opening_fence(line: str) -> tuple[str, int, int, int] | None:
     return fence[0], len(fence), blockquote_depth, list_indent
 
 
-def _is_closing_fence(rest: str, fence_char: str, fence_len: int, *, allow_indent: bool) -> bool:
+def _is_closing_fence(rest: str, fence_char: str, fence_len: int, *, max_indent: int) -> bool:
     stripped = rest.lstrip(" \t")
-    if not allow_indent and _leading_indent(rest) > 3:
+    if _leading_indent(rest) > max_indent:
         return False
     trimmed = stripped.rstrip(" \t")
     return len(trimmed) >= fence_len and set(trimmed) == {fence_char}
@@ -143,19 +144,14 @@ def _clean_section_body(lines: list[tuple[str, bool]]) -> str:
     return "\n".join(line for line, _in_fence in cleaned[:end]).strip()
 
 
-def parse_summary(text: str) -> dict[str, Any]:
-    """Parse a markdown summary into a refinery.summary/1 dictionary.
+def iter_markdown_lines(text: str) -> Iterator[tuple[str, bool, bool]]:
+    """Yield ``(line, in_fence, in_html_comment)`` with container-aware fence tracking.
 
-    Recognises exact literal ``## <title>`` headings outside fenced code blocks
-    and HTML comments. Container-fence tracking inspects blockquote and
-    list-marker prefixes on the fence-opening line itself rather than full
-    multi-line CommonMark list continuation parsing.
+    Container-fence tracking inspects blockquote and list-marker prefixes on the
+    fence-opening line itself rather than full multi-line CommonMark list continuation
+    parsing.
     """
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-
-    captured: dict[str, list[tuple[str, bool]]] = {}
-    seen_order: list[int] = []
-    current_key: str | None = None
     fence_char: str | None = None
     fence_len = 0
     fence_bq_depth = 0
@@ -167,21 +163,18 @@ def parse_summary(text: str) -> dict[str, Any]:
             rest, depth = _strip_blockquotes(line, fence_bq_depth) if fence_bq_depth else (line, 0)
             if depth < fence_bq_depth:
                 fence_char = None
-            elif _is_closing_fence(rest, fence_char, fence_len, allow_indent=fence_min_indent > 0):
-                if current_key is not None:
-                    captured[current_key].append((line, True))
-                fence_char = None
-                continue
             elif fence_min_indent > 0 and rest.strip() and _leading_indent(rest) < fence_min_indent:
                 fence_char = None
+            elif _is_closing_fence(rest, fence_char, fence_len, max_indent=fence_min_indent + 3):
+                yield line, True, False
+                fence_char = None
+                continue
             else:
-                if current_key is not None:
-                    captured[current_key].append((line, True))
+                yield line, True, False
                 continue
 
         if in_html_comment:
-            if current_key is not None:
-                captured[current_key].append((line, False))
+            yield line, False, True
             if "-->" in line:
                 in_html_comment = False
             continue
@@ -190,15 +183,34 @@ def parse_summary(text: str) -> dict[str, Any]:
         if stripped_left.startswith("<!--"):
             if "-->" not in stripped_left[4:]:
                 in_html_comment = True
-            if current_key is not None:
-                captured[current_key].append((line, False))
+            yield line, False, True
             continue
 
         opened = _match_opening_fence(line)
         if opened is not None:
             fence_char, fence_len, fence_bq_depth, fence_min_indent = opened
+            yield line, True, False
+            continue
+
+        yield line, False, False
+
+
+def parse_summary(text: str) -> dict[str, Any]:
+    """Parse a markdown summary into a refinery.summary/1 dictionary.
+
+    Recognises exact literal ``## <title>`` headings outside fenced code blocks
+    and HTML comments. Container-fence tracking inspects blockquote and
+    list-marker prefixes on the fence-opening line itself rather than full
+    multi-line CommonMark list continuation parsing.
+    """
+    captured: dict[str, list[tuple[str, bool]]] = {}
+    seen_order: list[int] = []
+    current_key: str | None = None
+
+    for line, in_fence, in_comment in iter_markdown_lines(text):
+        if in_fence or in_comment:
             if current_key is not None:
-                captured[current_key].append((line, True))
+                captured[current_key].append((line, in_fence))
             continue
 
         matched = _HEADING_BY_LINE.get(line.rstrip(" \t"))

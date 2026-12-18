@@ -720,3 +720,60 @@ def test_state_dir_xdg_fallback_and_missing_vault_cli(
     content.write_text("Hi.\n", encoding="utf-8")
     monkeypatch.delenv("REFINERY_VAULT", raising=False)
     assert refinery_cli.main(["note", "write", "a.md", "--region", "body", str(content)]) == 2
+
+
+def test_feedback_scoped_by_vault_with_shared_default_state_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GR14: identical edits in two vaults sharing default state dir have distinct IDs and scope."""
+    xdg = tmp_path / "shared_xdg"
+    monkeypatch.delenv("REFINERY_STATE_DIR", raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg))
+
+    vault_a, vault_b = tmp_path / "vault_a", tmp_path / "vault_b"
+    for v in (vault_a, vault_b):
+        (v / "Refinery").mkdir(parents=True)
+        refinery_vault.write_note(v, "Digests/example.md", "summary", "Original.\n")
+        note = v / "Refinery" / "Digests" / "example.md"
+        note.write_text(note.read_text("utf-8").replace("Original.", "Same edit."), "utf-8")
+        res = refinery_vault.write_note(v, "Digests/example.md", "summary", "Updated.\n")
+        assert res["edited"] is True
+
+    items_a = refinery_vault.load_feedback_items(vault=vault_a)
+    items_b = refinery_vault.load_feedback_items(vault=vault_b)
+    items_all = refinery_vault.load_feedback_items()
+
+    assert len(items_a) == 1 and len(items_b) == 1 and len(items_all) == 2
+    assert items_a[0]["id"] != items_b[0]["id"]
+    expected_keys = {"id", "target", "kind", "text", "source", "status"}
+    assert set(items_a[0]) == expected_keys and set(items_b[0]) == expected_keys
+    assert items_a[0]["text"] == "Same edit.\n" and items_b[0]["text"] == "Same edit.\n"
+
+    # A2-F13: case alias of the same vault directory resolves to the same vault key.
+    upper_a = vault_a.parent / vault_a.name.upper()
+    if upper_a.exists() and os.path.samefile(upper_a, vault_a):
+        assert refinery_vault.load_feedback_items(vault=upper_a) == items_a
+
+    # Raw vault filesystem paths must not leak into persisted feedback.jsonl (§3.8).
+    raw_store = (xdg / "tetrafoundry-refinery" / "feedback.jsonl").read_text(encoding="utf-8")
+    assert str(vault_a) not in raw_store and str(vault_b) not in raw_store
+
+    # A-F14: load_feedback_items rejects a vault whose Refinery/ redirects via symlink.
+    vault_redir = tmp_path / "vault_redir"
+    vault_redir.mkdir()
+    (vault_redir / "Refinery").symlink_to(vault_a / "Refinery", target_is_directory=True)
+    with pytest.raises(refinery_vault.VaultSafetyError):
+        refinery_vault.load_feedback_items(vault=vault_redir)
+
+    # A-F15/F-F11: legitimate external symlinked state directory works for write and retrieval.
+    real_ext = tmp_path / "real_ext_state"
+    real_ext.mkdir()
+    link_ext = tmp_path / "link_ext_state"
+    link_ext.symlink_to(real_ext, target_is_directory=True)
+    refinery_vault.write_note(vault_a, "Digests/ext.md", "summary", "Base.\n", state_dir=link_ext)
+    ext_note = vault_a / "Refinery" / "Digests" / "ext.md"
+    ext_note.write_text(ext_note.read_text("utf-8").replace("Base.", "Ext edit."), "utf-8")
+    refinery_vault.write_note(vault_a, "Digests/ext.md", "summary", "Next.\n", state_dir=link_ext)
+    ext_items = refinery_vault.load_feedback_items(link_ext, vault=vault_a)
+    assert len(ext_items) == 1 and ext_items[0]["text"] == "Ext edit.\n"
+    assert len(refinery_vault.load_feedback_items(link_ext)) == 1

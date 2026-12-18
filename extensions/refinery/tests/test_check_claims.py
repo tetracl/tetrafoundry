@@ -474,3 +474,251 @@ def test_cli_exit_codes_and_multiple_fact_sheets(
     monkeypatch.setenv("PATH", "")
     with pytest.raises(ClaimsToolError, match="git"):
         check_claims("See commit:deadbeef.", [])
+
+
+def test_exact_decimal_zero_sci_and_round_half_even(tmp_path: Path) -> None:
+    """GR1/GA2 exact Decimal loading, GR2 zero scientific notation, and GR13 ROUND_HALF_EVEN."""
+    facts_file = tmp_path / "exact_facts.json"
+    facts_file.write_text(
+        '{"schema":"refinery.facts/1","id":"exact","project":"example",'
+        '"created":"2026-12-10T00:00:00Z","source":"bench","facts":{'
+        '"near_half":2.14999999999999999,"tiny_exp":1e-400,'
+        '"high_prec":1.0000000000000001,"milli":0.001,"nano":1e-8,'
+        '"tie_even":2.45,"tie_odd":2.55,"neg_even":-2.45,"neg_odd":-2.55'
+        '},"noise":{},"figures":[]}',
+        encoding="utf-8",
+    )
+    loaded = load_fact_sheet(facts_file)
+    # Exact Decimal preserved for high-precision JSON numbers (GR1/GA2).
+    res_exact = check_claims(
+        "Values: 2.1x, 2.2x, 0, 0.0, 1.0000000000000001, 1.0000000000000000.",
+        [loaded],
+    )["claims"]
+    assert [(c["text"], c["resolved"]) for c in res_exact] == [
+        ("2.1x", True),
+        ("2.2x", False),
+        ("0", False),
+        ("0.0", True),
+        ("1.0000000000000001", True),
+        ("1.0000000000000000", False),
+    ]
+
+    # Zero-valued scientific notation uses exponent in quantum (GR2).
+    milli_only = [{**loaded, "facts": {"milli": loaded["facts"]["milli"]}}]
+    sci_bad = check_claims("Residuals: 0.0e-6, 0e-6, 0.0e-6%.", milli_only)["claims"]
+    assert [(c["text"], c["resolved"]) for c in sci_bad] == [
+        ("0.0e-6", False),
+        ("0e-6", False),
+        ("0.0e-6%", False),
+    ]
+    nano_only = [{**loaded, "facts": {"nano": loaded["facts"]["nano"]}}]
+    sci_good = check_claims("Residuals: 0.0e-6, 0.0e-8, 0.0e-5%, 0.0e-8%.", nano_only)["claims"]
+    assert [(c["text"], c["resolved"]) for c in sci_good] == [
+        ("0.0e-6", True),
+        ("0.0e-8", False),
+        ("0.0e-5%", True),
+        ("0.0e-8%", False),
+    ]
+
+    # Single rounding tie policy: ROUND_HALF_EVEN for positive and negative ties (GR13).
+    ties_only = [
+        {
+            **loaded,
+            "facts": {
+                k: loaded["facts"][k] for k in ("tie_even", "tie_odd", "neg_even", "neg_odd")
+            },
+        }
+    ]
+    tie_res = check_claims("Ties: 2.4, 2.5, 2.6, -2.4, -2.5, -2.6.", ties_only)["claims"]
+    assert [(c["text"], c["resolved"]) for c in tie_res] == [
+        ("2.4", True),
+        ("2.5", False),
+        ("2.6", True),
+        ("-2.4", True),
+        ("-2.5", False),
+        ("-2.6", True),
+    ]
+
+    # A-F1/F-F7 (>28-digit exact percentage shift) and A-F2/F-F8 (extreme Decimal exponents).
+    from decimal import Decimal
+
+    hi_prec_facts = [
+        {
+            **loaded,
+            "facts": {
+                "exact_ratio": Decimal("0.012345678901234567890123456789"),
+                "one": Decimal("1"),
+                "huge_exp": Decimal("1e1000000"),
+                "tiny_exp2": Decimal("1e-1000000"),
+                "subnormal_exp": Decimal("1e-1000000000000000000"),
+                "benchmark_solver_throughput_hz": Decimal("42"),
+            },
+        }
+    ]
+    hi_res = check_claims(
+        "Checks: 1.2345678901234567890123456789%, 100.00000000000000000000000001%, "
+        "1e1000000, 1e-1000000, 1e-1000000000000000000.",
+        hi_prec_facts,
+    )["claims"]
+    assert [(c["text"], c["resolved"]) for c in hi_res] == [
+        ("1.2345678901234567890123456789%", True),
+        ("100.00000000000000000000000001%", False),
+        ("1e1000000", True),
+        ("1e-1000000", True),
+        ("1e-1000000000000000000", True),
+    ]
+    rounded_ratio_facts = [
+        {**loaded, "facts": {"rounded_ratio": Decimal("0.01234567890123456789012345679")}}
+    ]
+    assert (
+        check_claims("1.2345678901234567890123456789%.", rounded_ratio_facts)["claims"][0][
+            "resolved"
+        ]
+        is False
+    )
+
+
+def test_contextual_year_url_sentence_wrap_fact_grammar_and_multicommit(tmp_path: Path) -> None:
+    """GR3 years, GR4/GA3/GA7 sentences & URLs, GR5/GA9 fact keys, and GA8 multi-commit files."""
+    facts = [_sample_facts()]
+
+    # GR3 + A-F3/A-F4/F-F5 + A2-F1..F3: quantities/ranges/soft wraps checked; temporal masked.
+    qty_draft = (
+        "The mesh grew by 2048 cells and increased by 2048.5 units.\n"
+        "The mesh grew by 2048.\n"
+        "The mesh grew\nby 2048. Multiply by 2048.\n"
+        "The cell count increased from 2000 to 2048. The count rose from 2000 to 2048.\n"
+        "Converged in 2048 to 4096 iterations and fits in 2048 bytes.\n"
+        "Ran in 2026. Since 2024, performance held steady.\n"
+        "In 2026\nwe shipped. We ran in 2026\nand improved. The sample is from 2024.\n"
+        "We shipped by 2026. The project ran from 2024 until 2026.\n"
+    )
+    qty_claims = check_claims(qty_draft, facts)["claims"]
+    assert [(c["text"], c["resolved"]) for c in qty_claims] == [
+        ("2048", False),
+        ("2048.5", False),
+        ("2048", False),
+        ("2048", False),
+        ("2048", False),
+        ("2000", False),
+        ("2048", False),
+        ("2000", False),
+        ("2048", False),
+        ("2048", False),
+        ("4096", False),
+        ("2048", False),
+    ]
+
+    # GR4/GA7/F-F6/A2-F6/A2-F4: URL punctuation before ** and ~~, table URLs, and wrapped numbers.
+    sent_draft = (
+        "The solver is faster at https://example.com. Speedup is 2.1x.\n\n"
+        "**The solver is faster at https://example.org.** Speedup is 2.1x.\n\n"
+        "~~The solver is faster at https://example.org.~~ Speedup is 2.1x.\n\n"
+        "The solver is faster\n"
+        "2.1x\n"
+        "on the benchmark.\n"
+    )
+    comps = [c for c in check_claims(sent_draft, facts)["claims"] if c["kind"] == "comparison"]
+    assert [(c["text"], c["resolved"]) for c in comps] == [
+        ("faster", False),
+        ("faster", False),
+        ("faster", False),
+        ("faster", True),
+    ]
+    tbl_url = check_claims("|https://example.org|fact:missing|2.3x|\n", facts)["claims"]
+    assert [(c["kind"], c["text"], c["resolved"]) for c in tbl_url] == [
+        ("handle", "fact:missing", False),
+        ("number", "2.3x", False),
+    ]
+
+    # GR5/GA9/A-F5..F9/A2-F5/A2-F8: invalid & secret-shaped keys, phrase emphasis, tables.
+    secret_key = "ghp_1234567890abcdefghij"
+    for bad_key in ("k+extra", "time:avg", ".leading", "k.", "k/", secret_key):
+        bad_doc = {**_sample_facts(), "facts": {bad_key: 1.0}, "noise": {}}
+        with pytest.raises(ClaimsInputError) as k_exc:
+            check_claims("x", [bad_doc])
+        assert secret_key not in str(k_exc.value)
+    prefix_draft = (
+        "See fact:speedup.n2048+extra, fact:speedup.n2048:avg, and (fact:speedup.n2048*extra).\n"
+        "|fact:speedup.n2048|2.3x|\n"
+        "Faster fact:token=example.\n\n"
+        "**Faster with fact:speedup.n2048**.\n\n"
+        "_fact:speedup.n2048__ is faster.\n"
+    )
+    prefix_claims = check_claims(prefix_draft, facts)["claims"]
+    assert [(c["kind"], c["text"], c["resolved"]) for c in prefix_claims] == [
+        ("handle", "fact:speedup.n2048+extra", False),
+        ("handle", "fact:speedup.n2048:avg", False),
+        ("handle", "fact:speedup.n2048*extra", False),
+        ("handle", "fact:speedup.n2048", True),
+        ("number", "2.3x", False),
+        ("comparison", "Faster", False),
+        ("handle", "fact:<redacted>", False),
+        ("comparison", "Faster", True),
+        ("handle", "fact:speedup.n2048", True),
+        ("handle", "fact:speedup.n2048_", False),
+        ("comparison", "faster", False),
+    ]
+
+    # GA3 + GA8: soft-wrapped file: keeps commit: context, and multi-commit file: is order-free.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def _git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
+        )
+
+    _git("init")
+    _git("config", "user.email", "test@example.com")
+    _git("config", "user.name", "Test")
+    _git("config", "commit.gpgsign", "false")
+    _git("config", "core.hooksPath", "/dev/null")
+    (repo / "first.py").write_text("a = 1\n", encoding="utf-8")
+    _git("add", "first.py")
+    _git("commit", "-m", "c1")
+    sha1 = _git("rev-parse", "--short=8", "HEAD").stdout.strip()
+    (repo / "second.py").write_text("b = 2\n", encoding="utf-8")
+    _git("add", "second.py")
+    _git("commit", "-m", "c2")
+    sha2 = _git("rev-parse", "--short=8", "HEAD").stdout.strip()
+    (repo / "untracked.py").write_text("u = 3\n", encoding="utf-8")
+
+    wrapped_draft = f"At commit:{sha1} see\nfile:untracked.py\nfor details.\n"
+    wrapped_claims = check_claims(wrapped_draft, [], base_dir=repo)["claims"]
+    assert [(c["text"], c["resolved"]) for c in wrapped_claims] == [
+        (f"commit:{sha1}", True),
+        ("file:untracked.py", False),
+    ]
+
+    mc_a = check_claims(
+        f"Between commit:{sha1} and commit:{sha2}, see file:second.py.\n", [], base_dir=repo
+    )["claims"]
+    mc_b = check_claims(
+        f"Between commit:{sha2} and commit:{sha1}, see file:second.py.\n", [], base_dir=repo
+    )["claims"]
+    assert ("file:second.py", True) in {(c["text"], c["resolved"]) for c in mc_a}
+    assert ("file:second.py", True) in {(c["text"], c["resolved"]) for c in mc_b}
+
+    # F2-F6: malformed commit:invalid prevents file: from falling back to disk.
+    bad_c = check_claims("At commit:invalid see file:untracked.py.\n", [], base_dir=repo)["claims"]
+    assert [(c["text"], c["resolved"]) for c in bad_c] == [
+        ("commit:invalid", False),
+        ("file:untracked.py", False),
+    ]
+
+    # A2-F9/F2-F9: CLI missing draft error does not disclose absolute path.
+    missing_draft = tmp_path / "missing_draft.md"
+    miss_proc = subprocess.run(
+        [
+            tf_refinery_bin(),
+            "check-claims",
+            str(missing_draft),
+            "--facts",
+            str(FIXTURES_DIR / "facts.json"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert miss_proc.returncode == 2 and str(tmp_path) not in miss_proc.stderr
