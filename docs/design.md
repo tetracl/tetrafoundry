@@ -2,8 +2,8 @@
 
 ## 1. Purpose
 
-tetrafoundry ships two things to researchers who develop scientific software
-with coding agents.
+The initial scope covers two components for researchers developing
+scientific software with coding agents.
 
 - **The kit** (`kit/`). An instruction-only workflow: one `AGENTS.md` and
   skills that any coding agent follows. Projects copy it from a release tag.
@@ -21,6 +21,8 @@ projects or audience. A user chooses those in their own deployment (sections
 8 and 19). The maintainer's answers in the proposal's Decision section
 describe the maintainer's deployment, which lives in the maintainer's vault,
 not in this repository.
+
+An optional Orchestrator is planned alongside Refinery (section 22, ADR-0007).
 
 ## 2. Glossary
 
@@ -954,3 +956,50 @@ memory. A project selects adapters in `.refinery/runs.yaml`:
 ### Out of scope
 Hydra and MLflow adapters: added through an ADR when a registered project
 uses them. Layouts on remote machines; each machine ingests its own.
+
+## 22. Optional Orchestrator (ADR-0007)
+
+### Purpose
+
+Coordinate approved work across kit projects. This section defines the
+planned boundaries. [Proposal 0002](../proposals/0002-orchestrator.md)
+describes the pilot. Adopting Refinery requires no coordinator.
+
+### Inputs and ownership
+
+- Read the project registry and section 9 records directly. Section 13's
+  digest remains a human report. Its time window can omit unfinished work.
+  Never dispatch from a digest, model summary, issue text or vault edit.
+- GitHub owns task state and blockers. Plans and accepted decisions define
+  scope. Resolve stop-note references against issue comments. Use the
+  repository identity and issue number together. A local queue may track
+  delivery attempts but cannot redefine progress or close a task.
+- Portfolio and project coordinators use separate Hermes profiles. Memory
+  may suggest context. Verify it against durable records before acting.
+  A project coordinator must recover from an empty session.
+- A complete snapshot supports recommendations only. Show closed, active,
+  blocked, unknown and eligible tasks. Treat incomplete blocker data as
+  unknown. Recheck live eligibility, role, authorization and worker
+  ownership immediately before starting. Serialize claims per task and
+  reconcile external claims. Stop on conflicts or uncertain ownership.
+
+### Execution and authority
+
+Manual initiation is the default. A maintainer can ask for recommendations
+or explicitly start one supervised task under the project's kit. Delegated
+starts require the M14 prerequisites and a revocable grant. A portfolio
+priority, free slot or model response never constitutes approval. Follower
+projects are observation only. The coordinator cannot approve design
+changes, waive checks, accept gates or authorize merges.
+
+Keep worker attempts and capacity reservations in private runtime state.
+Bind each attempt to its task, worker, permitted host and workspace.
+Use Rex only on explicitly configured agent hosts. Remote compute access
+does not authorize agent logins or forwarding credentials. On interruption,
+confirm the previous writer has stopped, reconcile local changes and the
+issue stop note, then transfer ownership. Do not retry blindly on timeout.
+
+Refinery retains its existing interfaces and reporting scope. Independent
+checks and reviews remain required. A future Verifier could supply evidence
+for pinned revisions. Certification policy, promotion and benchmark
+execution require separate decisions.

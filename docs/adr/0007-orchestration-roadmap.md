@@ -1,6 +1,6 @@
 # ADR-0007: Plan optional project orchestration alongside Refinery
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-31
 Decision issue: #62
 Raised by: Maintainer request for a parallel orchestration roadmap
@@ -40,4 +40,7 @@ delegating implementation.
 
 ## Decision
 
-Pending.
+Option 3, for roadmap planning only. Maintainer request (excerpt),
+said to the agent in a session on 2026-12-31:
+
+> make the proposed roadmap changes and merge back?

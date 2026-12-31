@@ -137,3 +137,98 @@ Acceptance:
 - `codemap` on a fixture project mixing Rust, Python, C++ and Julia files includes nodes from all four languages and ignores a file in a language without an extractor.
 Out of scope: other languages; call graphs beyond `uses` and `implements`.
 Runs: the code map of one registered project in one of these languages, in the maintainer's deployment, once, at the gate
+
+## Orchestration stream (ADR-0007)
+
+M9–M14 can proceed alongside M3–M8 after M2. O1–O6 are short names
+from [proposal 0002](../proposals/0002-orchestrator.md), used only in
+prose. Use the M numbers for plans, issue titles and task IDs. Each
+milestone depends only on the dependencies listed below, transitively.
+See design section 22 for authority and recovery rules.
+
+### M9: Project awareness (O1)
+
+Depends on: M2
+
+Acceptance:
+- Given section 9 fixtures with an unclaimed task, an active task with a
+  pull request, a blocked task, a closed task and an unresolved blocker
+  reference, the overview matches the expected states and links to issues.
+- Repeating the same snapshot produces identical results. A missing or
+  incomplete read never makes a task eligible. The fixture records no writes.
+- On a maintainer project, recommend an eligible task with the reason.
+  On the same data in follower mode, recommend no assignment.
+
+Runs: one read-only comparison with a maintainer's assessment of a registered project.
+
+### M10: Persistent project coordinators (O2)
+
+Depends on: M9
+
+Acceptance:
+- Start a fresh Hermes profile without chat history. It recovers the open
+  decisions, blockers, latest stop note and next eligible task from fixtures.
+- Give two projects the same issue number and conflicting preferences.
+  Neither coordinator receives the other's private memory. A stale memory
+  entry cannot override a closed issue or an accepted decision.
+
+Runs: restart one project coordinator and compare its report with the sources.
+
+### M11: Rex worker delegation (O3)
+
+Depends on: M10
+
+Acceptance:
+- A read-only investigation reaches exactly one worker on the configured
+  agent host. A duplicate delivery starts no second worker. Reject a
+  different host and a missing capability before sending project data.
+- Simulate a timeout followed by a late result. Record one outcome and
+  require reconciliation before reassignment. No credential appears in
+  the handover. Unknown subscription capacity stays unknown.
+
+Runs: repeat one read-only briefing with each enabled CLI and compare cited evidence.
+
+### M12: Supervised development (O4)
+
+Depends on: M11
+
+Acceptance:
+- Reject an unapproved task and an approved task that acquired a blocker
+  after selection. For a valid approval, a single worker claims the task.
+- Interrupt a fixture task with uncommitted changes. Resume with another
+  worker after confirming the first has stopped. Preserve the diff,
+  branch, stop note and failed test evidence without duplicate claims.
+- The resulting draft follows the kit, including fresh independent reviews.
+  A design conflict stops work for a decision. No automatic merge occurs.
+
+Runs: one maintainer-approved task through review in a pilot project.
+
+### M13: Portfolio coordination (O5)
+
+Depends on: M12
+
+Acceptance:
+- In a two-project fixture, route a dependency to its owner, link both
+  issues and defer the dependent assignment until resolution is confirmed.
+  Detect a cycle and escalate it without repeatedly dispatching work.
+- With one available worker slot, concurrent requests receive at most one
+  grant. A follower project receives no assignments or writes.
+
+Runs: one supervised dependency handover between two consenting projects.
+
+### M14: Delegated development (O6)
+
+Depends on: M13 and an accepted, released kit change permitting delegation
+adopted by the pilot project.
+
+Acceptance:
+- Manual mode remains the default. An explicit milestone grant permits
+  only listed projects, tasks and resource limits. Expiry, revocation or
+  budget exhaustion prevents further starts, including after a restart.
+- Across a simulated worker failure and coordinator restart, each approved
+  task has at most one active worker. Unresolved ownership stops dispatch.
+- Decisions, review, gate acceptance and merge remain with their current
+  owners. A worker's completion report cannot turn a failed check green.
+
+Runs: one bounded pilot across multiple tasks and workers with a stop drill.
+Out of scope: automatic promotion, benchmark scheduling and replacing CI.
