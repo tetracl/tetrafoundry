@@ -25,9 +25,10 @@ actual issues before giving the system any ability to start work.
    separately. The maintainer can declare capacity manually when provider
    usage cannot be read reliably.
 4. For a task the maintainer starts, reserve a slot and follow the project's
-   kit. To switch providers, pause the first worker, retain the worktree
-   and verify its state before the next worker continues. Have fresh
-   reviewers inspect the resulting pull request.
+   kit. To switch providers, confirm the first worker has stopped and
+   cannot resume writing. Reconcile the branch and worktree changes with
+   the issue stop note before transferring ownership. If uncertain, stop.
+   Have fresh reviewers inspect the resulting pull request.
 5. Add a second project. When one project needs an upstream change, pass
    the requirement and both issue links through the portfolio coordinator.
    The receiving project validates scope and authority independently.

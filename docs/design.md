@@ -977,6 +977,11 @@ describes the pilot. Adopting Refinery requires no coordinator.
 - Portfolio and project coordinators use separate Hermes profiles. Memory
   may suggest context. Verify it against durable records before acting.
   A project coordinator must recover from an empty session.
+- Supplement section 9 with a read-only GitHub dependency query. Check
+  that the blocker field and all pages are available and preserve both
+  repository identities and issue numbers for every edge. Section 9 can
+  collapse equal numbers and represent missing data as an empty list.
+  Missing identity, stale or conflicting reads require reconciliation.
 - A complete snapshot supports recommendations only. Show closed, active,
   blocked, unknown and eligible tasks. Treat incomplete blocker data as
   unknown. Recheck live eligibility, role, authorization and worker

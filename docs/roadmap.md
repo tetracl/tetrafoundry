@@ -140,9 +140,9 @@ Runs: the code map of one registered project in one of these languages, in the m
 
 ## Orchestration stream (ADR-0007)
 
-M9–M14 can proceed alongside M3–M8 after M2. O1–O6 are short names
-from [proposal 0002](../proposals/0002-orchestrator.md), used only in
-prose. Use the M numbers for plans, issue titles and task IDs. Each
+M9–M14 can proceed alongside M3–M8 after M2. This roadmap uses
+O1–O6 as prose aliases for the stages of
+[proposal 0002](../proposals/0002-orchestrator.md). Use the M numbers for plans, issue titles and task IDs. Each
 milestone depends only on the dependencies listed below, transitively.
 See design section 22 for authority and recovery rules.
 
@@ -154,6 +154,9 @@ Acceptance:
 - Given section 9 fixtures with an unclaimed task, an active task with a
   pull request, a blocked task, a closed task and an unresolved blocker
   reference, the overview matches the expected states and links to issues.
+- Pair identical empty blocker lists with two independent GitHub reads.
+  A complete read with no blockers allows eligibility. Missing blocker
+  data or an unread page yields unknown and no recommendation.
 - Repeating the same snapshot produces identical results. A missing or
   incomplete read never makes a task eligible. The fixture records no writes.
 - On a maintainer project, recommend an eligible task with the reason.
@@ -211,6 +214,9 @@ Acceptance:
 - In a two-project fixture, route a dependency to its owner, link both
   issues and defer the dependent assignment until resolution is confirmed.
   Detect a cycle and escalate it without repeatedly dispatching work.
+- Given two upstream repositories with the same issue number, retain both
+  dependency edges from the qualified GitHub read. Closing either alone
+  leaves the dependent task blocked.
 - With one available worker slot, concurrent requests receive at most one
   grant. A follower project receives no assignments or writes.
 
