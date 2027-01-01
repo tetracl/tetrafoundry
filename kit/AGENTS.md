@@ -112,6 +112,10 @@ results. Read and follow the `rex` skill before starting the first helper
 agent or reviewer of a session. Where the `rex` skill is not available,
 use your own read-only subagents.
 
+When a helper agent or reviewer has finished and its result is saved, close
+every `rex` tab or pane you opened for it. Close only what you opened
+yourself.
+
 ## Reviewers
 
 Task reviews and both gate passes use Codex Astra at high reasoning effort,
