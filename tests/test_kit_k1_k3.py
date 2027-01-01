@@ -171,6 +171,7 @@ def test_kit_orchestration_closes_rex_tabs() -> None:
     section_match = re.search(r"(?ms)^## Orchestration\s*\n(.*?)(?=^## )", text)
     assert section_match is not None, "missing '## Orchestration' section in kit/AGENTS.md"
     section_norm = " ".join(section_match.group(1).split())
-    assert "close every `rex` tab or pane you opened for it" in section_norm
-    assert "its result is saved" in section_norm
-    assert "Close only what you opened yourself." in section_norm
+    assert (
+        "When a helper agent or reviewer has finished and its result is saved, close every "
+        "`rex` tab or pane you opened for it. Close only what you opened yourself."
+    ) in section_norm
