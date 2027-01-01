@@ -50,7 +50,10 @@ def _explain(
     handles: list[str],
     evidence: Evidence,
 ) -> str:
-    """Return the answer as plain text, because Hermes may show it without reading Markdown."""
+    """Return the answer as plain text, because Hermes may show it without reading Markdown.
+
+    No line starts with the model's words, where the checker could take a number for a list mark.
+    """
     source = [subject.get("content") or "", *(subject.get("summary") or {}).values()]
     allowed = {*handles, *handles_in(*handles, subject["title"], *source)}
     brief = {**subject, "items": [{"id": key, "about": text} for key, text in aspects.items()]}
@@ -66,20 +69,21 @@ def _explain(
             for name, text in (("eli5", eli5), ("so_what", so_what))
             if not text
         ]
+        # The empty lines between points keep their sentences apart for the checker.
+        main = [line for key in routing["main"] for line in (f"• {texts[key]}", "")]
+        details = [line for key in routing["appendix"] for line in ("", f"• {texts[key]}")]
         lines = [
             # A code span until the claims are checked: a title makes none.
             f"{subject['kind']} {quoted(subject['title'])}",
             "",
-            cite(eli5, *handles) if eli5 else NOT_WRITTEN,
+            f"In short: {cite(eli5, *handles) if eli5 else NOT_WRITTEN}",
             "",
             "What matters:",
-            *([f"- {texts[key]}" for key in routing["main"]] or ["- Nothing that needs you."]),
-            "",
+            *(main or ["• Nothing that needs you.", ""]),
             f"So what: {so_what or NOT_WRITTEN}",
         ]
-        if routing["appendix"]:
-            details = [f"- {texts[key]}" for key in routing["appendix"]]
-            lines += ["", "Details:", *details]
+        if details:
+            lines += ["", "Details:", *details[1:]]
         lines += ["", f"Sources: {', '.join(handles)}"]
         if routing["dropped"]:
             reasons = [f"{aspects[key]} ({why})" for key, why in routing["reasons"].items()]

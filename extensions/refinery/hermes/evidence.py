@@ -38,6 +38,7 @@ _PRIVATE_RE = re.compile(
     re.IGNORECASE,
 )
 _REMOVED = "(removed)"
+_BOLD_RE = re.compile(r"(?<![\w*])\*\*(?=[^\s*])(.+?)(?<=[^\s*])\*\*(?![\w*])")
 
 
 def _one_line(text: Any) -> str:
@@ -58,13 +59,14 @@ def plain(text: Any, *, note: bool = True) -> str:
     In a ``note``, signs that could start HTML become entities; a chat shows them as they are.
     """
     line = re.sub("~{2,}", "~", _one_line(text).replace("`", "")).replace("%%", "%")
-    line = line.replace("[", "(").replace("]", ")")
+    line = line.replace("[", "(").replace("]", ")").replace(UNVERIFIED, "")
     if note:
         line = line.replace("<", "&lt;").replace(">", "&gt;")
     else:
-        line = line.replace("<!--", "<!- -")
+        line = _BOLD_RE.sub(r"\1", line)
+        line = line.replace("<!--", "<!- -")  # last, so that no other step makes a comment
     # Marks of headings and lists go; a sign in front of a number stays.
-    return re.sub(r"^(?:[#*|\s]|[-+](?=[-+\s]|$))+", "", line.replace(UNVERIFIED, "")).strip()
+    return re.sub(r"^(?:[#*|\s]|[-+](?=[-+\s]|$))+", "", line).strip()
 
 
 def quoted(text: Any) -> str:
