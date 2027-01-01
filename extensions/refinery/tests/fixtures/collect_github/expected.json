@@ -76,9 +76,9 @@
     }
   ],
   "decisions": [
-    {"issue": 5, "issue_state": "open", "adr": "ADR-0001", "pr": {"number": 12, "state": "open", "draft": false}, "title": "ADR-0001: pivot tolerance default", "state": "open"},
+    {"issue": 5, "issue_state": "open", "adr": "ADR-0001", "pr": {"number": 12, "state": "open", "draft": false, "summary": {"schema": "refinery.summary/1", "sections": {"achieved": "Proposed one default tolerance.", "approach": "One value.", "tried": "None.", "issues": "None."}, "problems": []}}, "title": "ADR-0001: pivot tolerance default", "state": "open"},
     {"issue": 6, "issue_state": "closed", "adr": null, "pr": null, "title": "Decision: fixture naming", "state": "closed"},
-    {"issue": null, "issue_state": null, "adr": "ADR-0002", "pr": {"number": 13, "state": "merged", "draft": false}, "title": "ADR-0002: record schema version", "state": "closed"}
+    {"issue": null, "issue_state": null, "adr": "ADR-0002", "pr": {"number": 13, "state": "merged", "draft": false, "summary": {"schema": "refinery.summary/1", "sections": {"achieved": null, "approach": null, "tried": null, "issues": null}, "problems": [{"section": "achieved", "kind": "missing"}, {"section": "approach", "kind": "missing"}, {"section": "tried", "kind": "missing"}, {"section": "issues", "kind": "missing"}]}}, "title": "ADR-0002: record schema version", "state": "closed"}
   ],
   "pulls": [
     {

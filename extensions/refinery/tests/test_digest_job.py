@@ -59,7 +59,6 @@ def job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     return _run
 
 
-@pytest.mark.skip(reason="pending M3.T2")
 def test_m3_quiet_run_writes_no_note(job: Any) -> None:
     """A8: nothing changed and nothing waits, so no note is written."""
     vault, note = job("quiet_vault")
@@ -67,7 +66,6 @@ def test_m3_quiet_run_writes_no_note(job: Any) -> None:
     assert [p.name for p in (vault / "Refinery").iterdir()] == ["Projects.md"]
 
 
-@pytest.mark.skip(reason="pending M3.T2")
 def test_m3_pull_request_without_summary(job: Any) -> None:
     """A9: a pull request without a K1 summary says so."""
     _, note = job("vault")
@@ -76,7 +74,6 @@ def test_m3_pull_request_without_summary(job: Any) -> None:
     assert len(lines) == 1 and "pr:15" in lines[0]
 
 
-@pytest.mark.skip(reason="pending M3.T2")
 def test_m3_note_sections_and_claims(job: Any) -> None:
     """A10: the sections are in the order of design section 13 and every claim resolves."""
     vault, note = job("vault")

@@ -465,14 +465,19 @@ def _pr_status(pr: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _pr_summary(pr: dict[str, Any]) -> dict[str, Any]:
+    body = pr.get("body")
+    return parse_summary(body if isinstance(body, str) else "")
+
+
 def _pull_record(pr: dict[str, Any]) -> dict[str, Any]:
-    author, body = pr.get("author"), pr.get("body")
+    author = pr.get("author")
     return {
         "number": pr["number"],
         "title": str(pr.get("title") or "").strip(),
         "bot": isinstance(author, dict) and author.get("is_bot") is True,
         **_pr_status(pr),
-        "summary": parse_summary(body if isinstance(body, str) else ""),
+        "summary": _pr_summary(pr),
         "updated": format_utc(pr["updated_dt"]),
     }
 
@@ -494,6 +499,7 @@ def _decision_record(
             "number": pr["number"],
             "state": pr_state,
             "draft": bool(pr.get("isDraft", False)),
+            "summary": _pr_summary(pr),
         }
         if pr is not None
         else None,

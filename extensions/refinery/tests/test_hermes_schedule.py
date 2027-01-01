@@ -7,7 +7,6 @@ import itertools
 from pathlib import Path
 from typing import Any
 
-import pytest
 from _hermes import load_hermes_module
 from refinery.jobs import load_jobs
 
@@ -39,7 +38,6 @@ class FakeScheduler:
         del self.jobs[job_id]
 
 
-@pytest.mark.skip(reason="pending M3.T2")
 def test_m3_schedule_is_idempotent_and_scoped() -> None:
     """A3: the host's refinery- jobs equal ``tf-refinery jobs``; others are never changed."""
     sync_jobs = load_hermes_module("schedule").sync_jobs

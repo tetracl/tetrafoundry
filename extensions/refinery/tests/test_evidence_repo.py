@@ -197,10 +197,15 @@ def test_validate_records_checks_every_field_of_pulls(fields: dict[str, Any], na
         ({"pr": {"number": 7, "state": "open"}}, "pr.*draft"),
         ({"pr": {"number": "7", "state": "open", "draft": False}}, "pr.number"),
         ({"pr": []}, "pr"),
+        ({"pr": {"number": 7, "state": "open", "draft": False, "summary": {}}}, "pr.summary"),
+        ({"pr": {"number": 7, "state": "open", "draft": False, "summary": None}}, "pr.summary"),
     ],
 )
 def test_validate_records_checks_decisions(fields: dict[str, Any], named: str) -> None:
+    # Without a summary, as written before ADR-0009, and with one.
     validate_records(_records(decisions=[_decision()], pulls=[]))
+    pull = {**_decision()["pr"], "summary": _pull()["summary"]}
+    validate_records(_records(decisions=[_decision(pr=pull)], pulls=[]))
     with pytest.raises(ClaimsInputError, match=rf"decisions\[0\]\.{named}"):
         validate_records(_records(decisions=[_decision(**fields)], pulls=[]))
 

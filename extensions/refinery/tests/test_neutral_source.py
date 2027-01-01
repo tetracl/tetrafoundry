@@ -6,8 +6,6 @@ import re
 from pathlib import Path
 from zoneinfo import available_timezones
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 # The machine names of the example and the fixtures; other names cannot be recognised.
 MACHINE_RE = re.compile(r"(?i)(?<![a-z])(?:laptop|server)(?![a-z])")
@@ -36,7 +34,6 @@ def _findings(text: str) -> list[str]:
     return [*MACHINE_RE.findall(text), *CRON_RE.findall(text), *zones]
 
 
-@pytest.mark.skip(reason="pending M3.T2")
 def test_m3_source_names_no_deployment() -> None:
     """A4: no machine name, time zone or cron expression outside examples/ and tests/."""
     for bad in (
