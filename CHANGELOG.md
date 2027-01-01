@@ -12,6 +12,10 @@ the rules in [WORKFLOW.md](WORKFLOW.md#versions-and-releases).
   Claude Opus at extra-high effort to Codex Astra at high reasoning effort.
   To adopt this change, projects merge the `Reviewers` section of `AGENTS.md`
   by hand.
+- `kit/AGENTS.md` (`Orchestration`): agents now close every `rex` tab or pane
+  they opened for a helper agent or reviewer once it has finished and its
+  result is saved, and close only what they opened themselves. To adopt this
+  change, projects merge the `Orchestration` section of `AGENTS.md` by hand.
 
 ## 0.2.0
 

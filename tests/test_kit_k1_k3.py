@@ -1,4 +1,4 @@
-"""Acceptance tests for kit changes K1 and K3 (M1 A4, A5, A7)."""
+"""Tests for kit text: K1 and K3 (M1 A4, A5, A7), and closing rex tabs (issue #66)."""
 
 from __future__ import annotations
 
@@ -163,3 +163,15 @@ def test_kit_k3_skills_table_rules_and_parser_alignment() -> None:
         "tried": "None.",
         "issues": "None.",
     }
+
+
+def test_kit_orchestration_closes_rex_tabs() -> None:
+    """Issue #66: kit Orchestration says to close the rex tabs you opened, and only those."""
+    text = (REPO_ROOT / "kit" / "AGENTS.md").read_text(encoding="utf-8")
+    section_match = re.search(r"(?ms)^## Orchestration\s*\n(.*?)(?=^## )", text)
+    assert section_match is not None, "missing '## Orchestration' section in kit/AGENTS.md"
+    section_norm = " ".join(section_match.group(1).split())
+    assert (
+        "When a helper agent or reviewer has finished and its result is saved, close every "
+        "`rex` tab or pane you opened for it. Close only what you opened yourself."
+    ) in section_norm
