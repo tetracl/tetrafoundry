@@ -190,9 +190,10 @@ Things learned in this project that every session needs to know. One line
 each, with the task or pull request it came from. Added through pull
 requests the maintainer merges.
 
-- Close every Rex tab you opened for a reviewer or helper agent once its report
-  is saved: keep the pane ID that `rex run --json` prints, run
-  `rex block close <id>`, and close only panes you opened (PR #64).
+- When a helper agent or reviewer has finished and its result is saved, close
+  every `rex` tab or pane you opened for it. Close only what you opened
+  yourself. (PR #64; the kit's wording from PR #67, so remove this line when a
+  root kit update brings it into Orchestration.)
 
 ## Conventions on GitHub
 
