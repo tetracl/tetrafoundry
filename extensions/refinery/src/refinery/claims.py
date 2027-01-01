@@ -628,7 +628,11 @@ def validate_records(doc: Any, *, label: str = "records") -> dict[str, Any]:
                     "null without one"
                 )
         if dec.get("pr") is not None:
-            _check_pull(dec["pr"], ("number", "state", "draft"), field=f"{label}.decisions[{i}].pr")
+            fields = ["number", "state", "draft"]
+            # Records written before ADR-0009 have no summary here.
+            if isinstance(dec["pr"], dict) and "summary" in dec["pr"]:
+                fields.append("summary")
+            _check_pull(dec["pr"], fields, field=f"{label}.decisions[{i}].pr")
         elif upgraded and "pr" not in dec:
             raise ClaimsInputError(f"{label}.decisions[{i}].pr: expected object or null")
         if upgraded:

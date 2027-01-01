@@ -223,6 +223,8 @@ def test_collect_github_since_preserves_milestone_counts(tmp_path: Path) -> None
     assert [t["id"] for t in data["tasks"]] == ["M1.T1"]
     assert data["unparsed_review_lines"] == 0
     assert [e["issue"] for e in data["explorations"]] == [4]
+    summary = data["decisions"][0]["pr"].pop("summary")  # ADR-0009
+    assert summary["sections"]["achieved"] == "Proposed one default tolerance."
     assert data["decisions"] == [
         {
             "issue": 5,

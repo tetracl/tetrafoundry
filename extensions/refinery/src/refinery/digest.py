@@ -120,13 +120,48 @@ def open_items(collected: Collected) -> list[dict[str, str]]:
     return items
 
 
+def new_pull_requests(collected: Collected, since: datetime) -> list[dict[str, Any]]:
+    """List the pull requests a digest describes, in order of their number.
+
+    These were merged at or after ``since``, or are ready for review and changed since then, or
+    their checks finished since then.
+    """
+    records = collected.records
+    adrs = {dec["pr"]["number"]: dec["pr"] for dec in records["decisions"] if dec["pr"]}
+    pulls = {pull["number"]: pull for pull in records["pulls"]}
+    described = {task["pr"]["number"]: task["pr"] for task in records["tasks"] if task["pr"]}
+    described |= adrs | pulls
+    updated = {handle: dt for times in collected.updates.values() for handle, dt in times.items()}
+    found: list[dict[str, Any]] = []
+    for number, pull in sorted(described.items()):
+        handle, status = f"pr:{number}", collected.pull_status[number]
+        if status["merged_at"] is not None:
+            if parse_utc(status["merged_at"], field=f"{handle}.merged_at") < since:
+                continue
+        elif not status["ready"] or status["checks"] not in _CHECKS_TEXT:
+            continue
+        elif max(updated[handle], collected.checks_done[number] or updated[handle]) < since:
+            continue
+        found.append(
+            {
+                "evidence": handle,
+                "title": collected.titles[handle],
+                "status": "merged" if status["merged_at"] is not None else "ready",
+                "bot": number in pulls and pulls[number]["bot"],
+                "adr": number in adrs,
+                "summary": pull["summary"],
+            }
+        )
+    return found
+
+
 def build_digest_data(
     vault: Path, *, since: str | None = None, cache_dir: Path | None = None
 ) -> dict[str, Any]:
     """Return ``refinery.digest_data/1`` for every registered project with ``digest: true``.
 
     Records are complete, so an old item that still waits is listed; ``changed`` names what
-    was updated at or after ``since``.
+    was updated at or after ``since``, and ``pull_requests`` what a digest describes.
     """
     now = _utc_now().replace(microsecond=0)
     since_dt = (
@@ -153,6 +188,7 @@ def build_digest_data(
                     section: [handle for handle, dt in times.items() if dt >= since_dt]
                     for section, times in collected.updates.items()
                 },
+                "pull_requests": new_pull_requests(collected, since_dt),
                 "needs_you": items if role == "maintainer" else [],
                 "waiting_for_maintainer": items if role == "follower" else [],
             }

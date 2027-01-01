@@ -244,6 +244,39 @@ def test_items_and_changes_name_the_pull_request(
     assert example["changed"]["decisions"] == ["pr:12", "issue:8"]
 
 
+def test_new_pull_requests(run: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Merged since --since, or changed since then and ready: the ones a digest describes."""
+    projects = _by_name(run("--since", SINCE))
+    found = {item["evidence"]: item for item in projects["example"]["pull_requests"]}
+    assert {handle: item["status"] for handle, item in found.items()} == {
+        "pr:10": "merged",
+        "pr:15": "merged",
+        "pr:20": "merged",
+    }
+    assert found["pr:15"]["bot"] and not found["pr:20"]["bot"] and not found["pr:10"]["bot"]
+    assert found["pr:10"]["title"] == "M1.T0: baseline solver"
+    assert found["pr:10"]["summary"]["sections"]["achieved"] == "Implemented the baseline solver."
+    assert [item["status"] for item in projects["upstream"]["pull_requests"]] == ["ready"]
+
+    gh = tmp_path / "gh"
+    shutil.copytree(DIGEST_DIR / "gh", gh)
+    monkeypatch.setenv("FAKE_GH_FIXTURES", str(gh))
+    pulls = gh / "owner__example" / "pulls.json"
+    now = "2026-12-09T12:00:00Z"
+    _edit(pulls, 20, mergedAt="2026-11-01T00:00:00Z")  # an old one with a new comment
+    _edit(pulls, 17, updatedAt=now)  # its checks fail
+    _edit(pulls, 19, updatedAt=now)  # a draft
+    _edit(pulls, 10, title="ADR-0002: storage format", closingIssuesReferences=[])
+    _edit(pulls, 12, isDraft=False, updatedAt=now)
+    items = _by_name(run("--since", SINCE))["example"]["pull_requests"]
+    found = {item["evidence"]: (item["status"], item["adr"]) for item in items}
+    assert found == {
+        "pr:10": ("merged", True),
+        "pr:12": ("ready", True),
+        "pr:15": ("merged", False),
+    }
+
+
 def test_fractional_since_is_exact(run: Any) -> None:
     data = run("--since", "2026-12-09T10:00:00.500Z")
     assert data["since"] == "2026-12-09T10:00:00.500000Z"

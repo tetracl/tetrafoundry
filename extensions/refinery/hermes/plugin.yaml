@@ -1,0 +1,12 @@
+name: refinery
+version: 0.1.0
+description: Explains what changed in your projects, with evidence, in your Obsidian vault
+license: MIT
+provides_tools:
+  - refinery_digest
+  - refinery_projects
+  - refinery_jobs
+  - refinery_records
+  - refinery_digest_data
+  - refinery_check_claims
+  - refinery_distill

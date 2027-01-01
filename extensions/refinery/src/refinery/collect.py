@@ -453,6 +453,18 @@ def _merged_at(pr: dict[str, Any]) -> str | None:
     return format_utc(parse_utc(raw, field=f"pr #{pr['number']}.mergedAt")) if raw else None
 
 
+def _checks_done(pr: dict[str, Any]) -> datetime | None:
+    """Return when the last check finished; GitHub does not count this as an update."""
+    rollup = pr.get("statusCheckRollup")
+    field = f"pr #{pr['number']}.statusCheckRollup.completedAt"
+    times = [
+        parse_utc(item["completedAt"], field=field)
+        for item in (rollup if isinstance(rollup, list) else [])
+        if isinstance(item, dict) and item.get("completedAt")
+    ]
+    return max(times, default=None)
+
+
 def _pr_status(pr: dict[str, Any]) -> dict[str, Any]:
     """Return the status fields that task pull requests and ``pulls`` entries share."""
     state, draft = _pr_state(pr), bool(pr.get("isDraft", False))
@@ -465,14 +477,19 @@ def _pr_status(pr: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _pr_summary(pr: dict[str, Any]) -> dict[str, Any]:
+    body = pr.get("body")
+    return parse_summary(body if isinstance(body, str) else "")
+
+
 def _pull_record(pr: dict[str, Any]) -> dict[str, Any]:
-    author, body = pr.get("author"), pr.get("body")
+    author = pr.get("author")
     return {
         "number": pr["number"],
         "title": str(pr.get("title") or "").strip(),
         "bot": isinstance(author, dict) and author.get("is_bot") is True,
         **_pr_status(pr),
-        "summary": parse_summary(body if isinstance(body, str) else ""),
+        "summary": _pr_summary(pr),
         "updated": format_utc(pr["updated_dt"]),
     }
 
@@ -494,6 +511,7 @@ def _decision_record(
             "number": pr["number"],
             "state": pr_state,
             "draft": bool(pr.get("isDraft", False)),
+            "summary": _pr_summary(pr),
         }
         if pr is not None
         else None,
@@ -932,6 +950,7 @@ class Collected:
     pull_status: dict[int, dict[str, Any]]
     # The title of every issue and pull request, by handle.
     titles: dict[str, str]
+    checks_done: dict[int, datetime | None]
 
 
 def collect_project(
@@ -1231,4 +1250,5 @@ def collect_project(
         blocked_elsewhere=frozenset(blocked_elsewhere),
         pull_status={pr["number"]: _pr_status(pr) for pr in all_prs},
         titles=titles,
+        checks_done={pr["number"]: _checks_done(pr) for pr in all_prs},
     )
