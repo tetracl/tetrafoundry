@@ -6,6 +6,7 @@ import json
 import platform
 import re
 import tempfile
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeVar
@@ -20,16 +21,19 @@ Row = tuple[str, str]  # where a line belongs, and the line
 Ask = Callable[[list[str]], Any]
 Draft = TypeVar("Draft")
 
-_URL_RE = re.compile(r"https?://\S+")
+# As the checker reads them, so that routing and checking see the same handles.
+_URL_RE = re.compile(r"https?://[^\s<>()\[\]{}\"'|]+")
 _HANDLE_RE = re.compile(
-    r"(?<![A-Za-z0-9:/.-])(?:(?:pr|issue|adr):\d+|(?:commit|file|run|fact|fig):[^\s()\[\]{}<>\"'`|,;]+)"
+    r"(?<![A-Za-z0-9:/.-])(?<![A-Za-z0-9]_)"
+    r"(?:(?:pr|issue|adr):\d{1,9}(?![A-Za-z0-9])"
+    r"|(?:commit|file|fact|fig):[^\s()\[\]{}<>\"'`|]+|run:[A-Za-z0-9._:/-]+)"
 )
 # What must not reach a note (design section 3.8). Names of other hosts cannot be recognised.
 _PRIVATE_RE = re.compile(
     r"-----BEGIN.*?(?:-----END[^-]*-----|$)"
     r"|\b(?:gh[oprsu]|github_pat)_\w{10,}|(?<![A-Za-z0-9])sk-[\w-]{17,}|AKIA[0-9A-Z]{16}"
     r"|(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]+"
-    r"|\b(?:password|secret|token|api_key)\s*=\s*\S+"
+    r"|[\w-]*(?:password|secret|token|api_?key)\s*=\s*(?:\"[^\"]*\"?|'[^']*'?|\S+)"
     r"|(?<![\w./~-])/(?:[\w.@+-]+/)+[\w.@+-]*|(?<!\w)~/\S+|\b[A-Za-z]:\\\S*",
     re.IGNORECASE,
 )
@@ -66,9 +70,11 @@ def quoted(text: Any) -> str:
 
 
 def cite(text: str, *handles: str) -> str:
-    """Add the evidence handles that a text does not name yet."""
+    """Add the evidence handles that a text does not name yet; the last one always ends it."""
     named = handles_in(text)
-    missing = [h for h in handles if h not in named]
+    missing = [h for h in handles[:-1] if h not in named]
+    if missing or handles and last_handle(text) != handles[-1]:
+        missing.append(handles[-1])
     if not missing:
         return text
     return f"{text.rstrip().rstrip('.')} ({', '.join(missing)})."
@@ -77,7 +83,13 @@ def cite(text: str, *handles: str) -> str:
 def handles_in(*texts: str) -> set[str]:
     """Return the evidence handles that texts name; the checker does not look inside URLs."""
     found = (m for text in texts for m in _HANDLE_RE.finditer(_URL_RE.sub(" ", text)))
-    return {m.group().rstrip(".:!?") for m in found}
+    return {m.group().rstrip(".,;:!?*_") for m in found}
+
+
+def last_handle(line: str) -> str | None:
+    """Return the handle that ends a line, which is where ``cite`` puts a line's own source."""
+    end = line.replace(UNVERIFIED, "").rstrip(" .)")
+    return next((handle for handle in handles_in(end) if end.endswith(handle)), None)
 
 
 def confine(line: str, allowed: set[str]) -> tuple[str, list[str]]:
@@ -113,8 +125,14 @@ class Evidence:
             "figures": [],
         }
         with tempfile.TemporaryDirectory(prefix="refinery-") as tmp:
+            # Files beside the input count as evidence, so it stands alone and its name is new.
+            folder = Path(tmp, "input")
+            folder.mkdir()
             # The commands need a fact sheet; a digest has no measured numbers.
-            paths = {"facts": Path(tmp, "facts.json"), "input": Path(tmp, name)}
+            paths = {
+                "facts": Path(tmp, "facts.json"),
+                "input": folder / f"{uuid.uuid4().hex}-{name}",
+            }
             paths["facts"].write_text(json.dumps(facts), "utf-8")
             paths["input"].write_text(text, "utf-8")
             args = [command, str(paths["input"]), "--facts", str(paths["facts"])]

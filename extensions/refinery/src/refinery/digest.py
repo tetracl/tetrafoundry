@@ -123,7 +123,8 @@ def open_items(collected: Collected) -> list[dict[str, str]]:
 def new_pull_requests(collected: Collected, since: datetime) -> list[dict[str, Any]]:
     """List the pull requests a digest describes, in order of their number.
 
-    These were merged at or after ``since``, or changed since then and are ready for review.
+    These were merged at or after ``since``, or are ready for review and changed since then, or
+    their checks finished since then.
     """
     records = collected.records
     adrs = {dec["pr"]["number"]: dec["pr"] for dec in records["decisions"] if dec["pr"]}
@@ -139,7 +140,7 @@ def new_pull_requests(collected: Collected, since: datetime) -> list[dict[str, A
                 continue
         elif not status["ready"] or status["checks"] not in _CHECKS_TEXT:
             continue
-        elif updated[handle] < since:
+        elif max(updated[handle], collected.checks_done[number] or updated[handle]) < since:
             continue
         found.append(
             {

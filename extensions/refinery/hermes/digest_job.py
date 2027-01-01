@@ -71,7 +71,10 @@ def _titles(records: dict[str, Any]) -> dict[str, str]:
     for section in ("milestones", "tasks", "explorations", "decisions"):
         for item in records[section]:
             if item["issue"] is not None:
-                titles[f"issue:{item['issue']}"] = item["title"]
+                # A decision with a proposal has the proposal's title.
+                linked = section == "decisions" and item["pr"] is not None
+                title = f"Decision on the proposal: {item['title']}" if linked else item["title"]
+                titles[f"issue:{item['issue']}"] = title
     return titles
 
 
@@ -189,8 +192,8 @@ def _render(project: dict[str, Any], draft: dict[str, Any], routing: dict[str, A
         return f"- {status}: {quoted(pulls[handle]['title'])} ({handle}). {text}"
 
     eli5: list[str] = []
-    if changed:
-        described = pulls or any(handle.startswith("issue:") for handle in changed)
+    if changed or pulls:
+        described = bool(pulls) or any(handle.startswith("issue:") for handle in changed)
         eli5 = [draft["eli5"] if described else NOT_READY]
         eli5 += ["", f"Evidence: {', '.join(draft['sources'] if described else changed)}"]
     elif project["needs_you"] or project["waiting_for_maintainer"]:
@@ -261,7 +264,7 @@ def _compose(rows: dict[str, list[Row]], provenance: list[str]) -> str:
             if (part := [line for place, line in all_rows if place == section])
         }
         for name, part in filled.items():
-            lines += [f"### {quoted(name)}", "", *part]  # a name may hold digits
+            lines += [f"### `{name}`", "", *part]  # a name may hold digits
         if not filled and section != PROVENANCE:
             lines += ["Nothing.", ""]
     return "\n".join(lines).rstrip() + "\n"

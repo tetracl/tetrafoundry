@@ -11,6 +11,11 @@ import textwrap
 from pathlib import Path
 from typing import Any
 
+try:
+    from hermes_yaml import safe_load as load_yaml
+except ImportError:  # outside Hermes, for example in the tests
+    from yaml import safe_load as load_yaml
+
 PROGRAM = "tf-refinery"
 _TIMEOUT_S = 900
 # Set for example inside a git hook; they would send a command to another repository.
@@ -27,11 +32,10 @@ _GIT_VARS = frozenset(
         "PREFIX",
     )
 )
-_YAML_RE = re.compile(
-    r"^ {0,3}(`{3,}|~{3,})[ \t]*yaml\b[^\n]*\n(?P<body>.*?)^ {0,3}\1", re.DOTALL | re.MULTILINE
-)
-_AUDIENCE_RE = re.compile(
-    r"^[\"']?audience[\"']?[ \t]*:[ \t]*(?P<value>.*(?:\n[ \t]+\S.*)*)", re.MULTILINE
+_COMMENT_RE = re.compile(r"^[ \t]*<!--.*?-->", re.DOTALL | re.MULTILINE)
+_FENCE_RE = re.compile(
+    r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)\n(?P<body>.*?)^ {0,3}(?P=fence)[`~]*[ \t]*$",
+    re.DOTALL | re.MULTILINE,
 )
 
 
@@ -102,22 +106,17 @@ def _audience(deployment: str | None) -> str | None:
     """Return the audience from ``Deployment.md``, which ``tf-refinery`` does not print."""
     if deployment is None:
         return None
-    block = _YAML_RE.search(deployment.replace("\r\n", "\n"))
-    found = _AUDIENCE_RE.search(textwrap.dedent(block.group("body"))) if block else None
-    value = " ".join(found.group("value").split()) if found else ""
-    if value.startswith('"'):
-        try:
-            value = json.JSONDecoder().raw_decode(value)[0]
-        except ValueError:
-            value = ""
-    elif value.startswith("'"):
-        quoted = re.match(r"'((?:[^']|'')*)'", value)
-        value = quoted.group(1).replace("''", "'") if quoted else ""
-    else:
-        value = re.sub(r"^[>|][-+]? ", "", value).partition(" #")[0].strip()
-    if not value:
-        raise CommandError('write the audience in Deployment.md on one line: audience: "..."')
-    return value
+    for block in _FENCE_RE.finditer(_COMMENT_RE.sub("", deployment)):
+        if block.group("info").split()[:1] == ["yaml"]:
+            try:
+                found = load_yaml(textwrap.dedent(block.group("body")))
+            except Exception as exc:  # each reader has its own errors
+                raise CommandError("Deployment.md holds no valid YAML") from exc
+            audience = found.get("audience") if isinstance(found, dict) else None
+            if isinstance(audience, str) and audience.strip():
+                return " ".join(audience.split())
+            break
+    raise CommandError("Deployment.md names no audience")
 
 
 def guidance(project: str) -> dict[str, str | None]:

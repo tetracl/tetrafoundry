@@ -1,6 +1,6 @@
 """Refinery for Hermes: tools, slash commands and the digest job (design section 18).
 
-Needs only the standard library and the ``tf-refinery`` command. It registers no hooks.
+Needs the standard library, Hermes's YAML reader and the ``tf-refinery`` command. It registers no hooks.
 """
 
 from __future__ import annotations

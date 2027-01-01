@@ -453,6 +453,18 @@ def _merged_at(pr: dict[str, Any]) -> str | None:
     return format_utc(parse_utc(raw, field=f"pr #{pr['number']}.mergedAt")) if raw else None
 
 
+def _checks_done(pr: dict[str, Any]) -> datetime | None:
+    """Return when the last check finished; GitHub does not count this as an update."""
+    rollup = pr.get("statusCheckRollup")
+    field = f"pr #{pr['number']}.statusCheckRollup.completedAt"
+    times = [
+        parse_utc(item["completedAt"], field=field)
+        for item in (rollup if isinstance(rollup, list) else [])
+        if isinstance(item, dict) and item.get("completedAt")
+    ]
+    return max(times, default=None)
+
+
 def _pr_status(pr: dict[str, Any]) -> dict[str, Any]:
     """Return the status fields that task pull requests and ``pulls`` entries share."""
     state, draft = _pr_state(pr), bool(pr.get("isDraft", False))
@@ -938,6 +950,7 @@ class Collected:
     pull_status: dict[int, dict[str, Any]]
     # The title of every issue and pull request, by handle.
     titles: dict[str, str]
+    checks_done: dict[int, datetime | None]
 
 
 def collect_project(
@@ -1237,4 +1250,5 @@ def collect_project(
         blocked_elsewhere=frozenset(blocked_elsewhere),
         pull_status={pr["number"]: _pr_status(pr) for pr in all_prs},
         titles=titles,
+        checks_done={pr["number"]: _checks_done(pr) for pr in all_prs},
     )

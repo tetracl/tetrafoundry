@@ -15,6 +15,8 @@ _FIELDS = ("name", "schedule", "timezone", "skill", "command")
 _PROMPT = "Do what the loaded skill says, once. Nobody is there to answer questions."
 # Only Refinery's own tools, and none from MCP.
 _TOOLSETS = [TOOLSET, "no_mcp"]
+# A monitor can skip runs; the others give a run texts that are not Refinery's.
+_EXTRAS = ("monitor_script", "monitor_url", "context_from", "continuity", "workdir")
 _SCRIPT_HEAD = "#!/usr/bin/env bash\n# Written by /refinery-schedule.\n"
 
 
@@ -119,9 +121,7 @@ class HermesScheduler:
             not job.get("enabled", True)
             or job.get("deliver") != "local"
             or job.get("repeat") != "forever"
-            # A monitor skips runs when its output is the same as before.
-            or job.get("monitor_script")
-            or job.get("monitor_url")
+            or any(job.get(field) for field in _EXTRAS)
         ):
             return None, None
         if job.get("no_agent"):
@@ -168,6 +168,9 @@ class HermesScheduler:
             "failure_deliver": "",
             "repeat": "forever",
             "monitor": "",
+            "context_from": "",
+            "continuity": False,
+            "workdir": "",
             **self._payload(fields),
         }
 

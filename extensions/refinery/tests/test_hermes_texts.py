@@ -229,7 +229,8 @@ def test_private_data_stays_out(world: World) -> None:
     for text in ("src/home/a.py and tmp/b", "/explain and and/or", "a/b", "1/2"):
         assert plain(f"See {text}.") == f"See {text}."
     key = "-----BEGIN RSA PRIVATE KEY----- abc def -----END RSA PRIVATE KEY-----"
-    for text in ("/opt/project/config", "password=short", "~/notes/x", key, host):
+    given = ("password=short", "access_token=testvalue", 'password="two words"', "API_KEY = 'a b'")
+    for text in ("/opt/project/config", "~/notes/x", key, host, *given):
         assert plain(f"See {text} now") == "See (removed) now"
 
 
@@ -243,6 +244,23 @@ def test_a_handle_in_a_url_is_no_evidence(world: World) -> None:
     world.point("pr:20")["text"] = "See https://example.org/pr:20"
     note = world.digest()
     assert note is not None and "- Merged: See https://example.org/pr:20 (pr:20)." in note
+    # The checker ends a URL at a bracket, so this one is a handle, and it is unknown.
+    world.point("pr:20")["text"] = "See https://example.org/a(issue:999)"
+    note = world.digest()
+    assert note is not None and "(pr:20)" not in _section(note, "Worth your attention")
+    assert "(pr:20): unresolved evidence: issue:999." in _section(note, "Provenance")
+
+
+def test_the_plugins_own_files_are_no_evidence(world: World) -> None:
+    names = ("facts.json", "records.json", "draft.md", "candidates.json")
+    for number, name in enumerate(names, 30):
+        body = "".join(f"## {title}\nSee file:{name}.\n" for title in K1_TITLES)
+        world.add_pull(number, "A change", body=body)
+        world.point(f"pr:{number}")["text"] = f"It is in file:{name}."
+    note = world.digest()
+    assert note is not None
+    for name in names:
+        assert f"unresolved evidence: file:{name}." in note
 
 
 def test_a_point_with_unknown_evidence_is_dropped(world: World) -> None:
@@ -271,6 +289,37 @@ def test_only_drafts_changed(world: World) -> None:
     eli5 = _section(note, "ELI5")
     assert "No pull request was merged or became ready in this period." in eli5
     assert "Evidence: pr:22" in eli5
+    # The sentence is not the model's, so it is not offered for rewording.
+    assert load_hermes_module("refine").refine(world.score, "latest") == "Nothing was changed."
+    assert world.calls == []
+
+
+def test_a_pull_request_whose_checks_passed_is_explained(world: World) -> None:
+    """GitHub does not count a finished check as an update of the pull request."""
+    for number, done in ((30, SINCE), (31, "2026-12-08T23:59:59Z")):
+        checks = [{"status": "COMPLETED", "conclusion": "SUCCESS", "completedAt": done}]
+        fields = {"state": "OPEN", "mergedAt": None, "updatedAt": "2026-12-01T00:00:00Z"}
+        world.add_pull(number, "Waited for checks", **fields, statusCheckRollup=checks)
+    note = world.digest()
+    assert note is not None and "- Ready: Text for pr:30." in note
+    assert "Text for pr:31" not in note
+
+
+def test_a_decision_issue_does_not_take_the_proposals_title() -> None:
+    titles = load_hermes_module("digest_job")._titles
+    empty: dict[str, Any] = {"milestones": [], "tasks": [], "explorations": []}
+    pair = [{"issue": number, "title": "ADR-0001: x", "pr": {"number": 9}} for number in (7, 8)]
+    alone = {"issue": 5, "title": "Decision: y", "pr": None}
+    found = titles({**empty, "decisions": [*pair, alone]})
+    assert found["issue:7"] == found["issue:8"] == "Decision on the proposal: ADR-0001: x"
+    assert found["issue:5"] == "Decision: y"
+
+
+def test_project_named_as_the_host(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(platform, "node", lambda: "example")
+    note = world.digest()
+    assert note is not None and "### `example`" in note
+    assert load_hermes_module("refine").refine(lambda *_: {}, "latest") == "Nothing was changed."
 
 
 def test_hostile_text_stays_text(world: World) -> None:
@@ -335,9 +384,17 @@ def test_brief_names_the_audience_and_the_users_notes(world: World) -> None:
         (folder / "Deployment.md").write_text(other, "utf-8")
         assert guidance("example")["audience"] == expected
     valid = (folder / "Deployment.md").read_text("utf-8")
-    (folder / "Deployment.md").write_text("```yaml\n{audience: x}\n```\n", "utf-8")
-    with pytest.raises(load_hermes_module("command").CommandError, match="audience"):
-        guidance("example")  # never lost silently
+    for text in (
+        "```yaml\n{audience: my group, machines: {laptop: {}}}\n```\n",
+        "<!--\n```yaml\naudience: old\n```\n-->\n```yaml\naudience: my group\n```\n",
+        "```text\naudience: old\n```\n```yaml\naudience: >- # readers\n  my\n  group\n```\n",
+    ):
+        (folder / "Deployment.md").write_text(text, "utf-8")
+        assert guidance("example")["audience"] == "my group"
+    for text in ("", "```yaml\n- x\n```\n", "```yaml\naudience: [\n```\n"):  # never lost silently
+        (folder / "Deployment.md").write_text(f"Text.\n{text}", "utf-8")
+        with pytest.raises(load_hermes_module("command").CommandError, match=r"Deployment\.md"):
+            guidance("example")
     (folder / "Deployment.md").write_text(valid, "utf-8")
     (folder / "Explain Style.md").write_text("Be brief.\n", "utf-8")
     (folder / "example").mkdir()
@@ -490,11 +547,14 @@ def test_refine_rewrites_only_the_models_lines(world: World) -> None:
     assert path.read_text("utf-8") == text
 
 
-def test_refine_keeps_the_warnings(world: World) -> None:
+@pytest.mark.parametrize(
+    "text", ["The tolerance is corrected", "Look: pr:20 corrects it"], ids=["other", "both"]
+)
+def test_refine_keeps_the_warnings(world: World, text: str) -> None:
     """A mark goes only when a new text cites nothing but the line's own source."""
-    world.point("pr:20")["text"] = "The tolerance is corrected (pr:10)."
+    world.point("pr:20")["text"] = f"{text} (pr:10)."
     world.digest()
-    marked = f"- Merged: The tolerance is corrected (pr:10) (pr:20). {UNVERIFIED}"
+    marked = f"- Merged: {text} (pr:10) (pr:20). {UNVERIFIED}"
     assert marked in world.note().read_text("utf-8").splitlines()
     refine = load_hermes_module("refine").refine
     before = world.note().read_text("utf-8")
@@ -511,6 +571,19 @@ def test_refine_keeps_the_warnings(world: World) -> None:
     assert f"- Merged: Corrected (pr:10) (pr:20). {UNVERIFIED}" in lines
     refine(score("It is corrected."), "latest shorter")
     assert "- Merged: It is corrected (pr:20)." in world.note().read_text("utf-8").splitlines()
+
+
+def test_refine_does_not_replace_a_newer_digest(world: World) -> None:
+    world.digest()
+
+    def score(brief: dict[str, Any], problems: list[str]) -> dict[str, Any]:
+        world.answers["example"]["eli5"] = "A newer text."
+        world.digest()
+        return {"lines": [{"n": line["n"], "text": "Reworded."} for line in brief["lines"]]}
+
+    with pytest.raises(load_hermes_module("command").CommandError, match="has changed meanwhile"):
+        load_hermes_module("refine").refine(score, "latest")
+    assert "A newer text." in world.note().read_text("utf-8")
 
 
 def test_refine_arguments(world: World) -> None:
@@ -593,6 +666,7 @@ def test_scheduler_repairs_changed_jobs(tmp_path: Path) -> None:
         {"deliver": "telegram"},
         {"repeat": "1/3"},
         {"monitor": "x.sh"},
+        {"workdir": "x"},
     ):
         jobs["refinery-digest"].update(changed)
         if "monitor" in changed:
