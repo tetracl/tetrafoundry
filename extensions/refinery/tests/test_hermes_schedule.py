@@ -19,23 +19,23 @@ class FakeScheduler:
 
     def __init__(self, jobs: list[dict[str, Any]]) -> None:
         self.jobs = {job["id"]: job for job in jobs}
-        self.calls: list[str] = []
+        self.calls: list[tuple[str, str]] = []
         self._ids = itertools.count(100)
 
     def list(self) -> list[dict[str, Any]]:
         return copy.deepcopy(list(self.jobs.values()))
 
     def create(self, fields: dict[str, Any]) -> None:
-        self.calls.append("create")
         job_id = str(next(self._ids))
+        self.calls.append(("create", job_id))
         self.jobs[job_id] = {"id": job_id, **fields}
 
     def update(self, job_id: str, fields: dict[str, Any]) -> None:
-        self.calls.append("update")
+        self.calls.append(("update", job_id))
         self.jobs[job_id].update(fields)
 
     def remove(self, job_id: str) -> None:
-        self.calls.append("remove")
+        self.calls.append(("remove", job_id))
         del self.jobs[job_id]
 
 
@@ -64,7 +64,9 @@ def test_m3_schedule_is_idempotent_and_scoped() -> None:
         for job in wanted["jobs"]
     )
     assert [job for job in after_first if job["id"] in {"1", "2"}] == foreign
-    assert set(scheduler.calls) == {"create", "update", "remove"}
+    assert {operation for operation, _ in scheduler.calls} == {"create", "update", "remove"}
+    # Not even a change that is undone again.
+    assert not {"1", "2"} & {job_id for _, job_id in scheduler.calls}
 
     scheduler.calls.clear()
     sync_jobs(wanted, scheduler)

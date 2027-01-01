@@ -121,7 +121,11 @@ def _env_dir(name: str) -> Path | None:
 
 
 def _repo_dir(args: argparse.Namespace) -> Path | None:
-    return Path(os.path.expanduser(args.repo)) if args.repo is not None else None
+    if args.repo is None:
+        return None
+    if not args.repo.strip():
+        raise ClaimsInputError("--repo: expected a directory")
+    return Path(os.path.expanduser(args.repo))
 
 
 def main(argv: Sequence[str] | None = None) -> int:

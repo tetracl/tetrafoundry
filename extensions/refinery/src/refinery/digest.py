@@ -72,31 +72,25 @@ def open_items(collected: Collected) -> list[dict[str, str]]:
     records = collected.records
     items: list[dict[str, str]] = []
 
-    def add(kind: str, evidence: str, title: str, need: str) -> None:
+    def add(kind: str, evidence: str, need: str) -> None:
+        # A record of a decision or task carries one title for its issue and pull request.
+        title = collected.titles[evidence]
         items.append({"kind": kind, "evidence": evidence, "title": title, "need": need})
 
     decisions = records["decisions"]
-    # One proposal can answer several decision issues, and one pull request can close
-    # several tasks; each is one item.
-    adrs = {dec["pr"]["number"]: dec for dec in decisions if dec["pr"] is not None}
-    pulls = {
-        pull["number"]: (title, pull)
-        for title, pull in (
-            *((task["title"], task["pr"]) for task in records["tasks"] if task["pr"] is not None),
-            *((pull["title"], pull) for pull in records["pulls"]),
-        )
-    }
-    for number, (title, pull) in sorted(pulls.items()):
-        if number not in adrs and pull["ready"] and pull["checks"] in _CHECKS_TEXT:
-            need = f"Ready for review; {_CHECKS_TEXT[pull['checks']]}."
-            add("pull_request", f"pr:{number}", title, need)
+    # One proposal can answer several decision issues; it is one item.
+    adrs = {dec["pr"]["number"] for dec in decisions if dec["pr"] is not None}
+    for number, status in sorted(collected.pull_status.items()):
+        if number not in adrs and status["ready"] and status["checks"] in _CHECKS_TEXT:
+            need = f"Ready for review; {_CHECKS_TEXT[status['checks']]}."
+            add("pull_request", f"pr:{number}", need)
 
     open_decisions: set[int] = set()
     for dec in decisions:
         if dec["issue_state"] == "open":
             open_decisions.add(dec["issue"])
-            add("decision", f"issue:{dec['issue']}", dec["title"], "Needs an answer.")
-    for number, dec in sorted(adrs.items()):
+            add("decision", f"issue:{dec['issue']}", "Needs an answer.")
+    for number in sorted(adrs):
         status = collected.pull_status[number]
         if status["state"] == "open":
             need = "Needs a decision on the proposal"
@@ -104,12 +98,12 @@ def open_items(collected: Collected) -> list[dict[str, str]]:
                 need += " (still a draft)"
             elif status["checks"] in _CHECKS_TEXT:
                 need += f"; ready for review; {_CHECKS_TEXT[status['checks']]}"
-            add("adr", f"pr:{number}", dec["title"], f"{need}.")
+            add("adr", f"pr:{number}", f"{need}.")
 
     for ms in records["milestones"]:
         if ms["state"] == "open" and 0 < ms["tasks_total"] == ms["tasks_closed"]:
             need = "All tasks are closed; the gate is due or in triage."
-            add("gate", f"issue:{ms['issue']}", ms["title"], need)
+            add("gate", f"issue:{ms['issue']}", need)
     for task in records["tasks"]:
         blockers = task["blocked_by"]
         if (
@@ -121,7 +115,7 @@ def open_items(collected: Collected) -> list[dict[str, str]]:
         ):
             handles = ", ".join(f"issue:{number}" for number in blockers)
             need = f"Waits only for a decision: {handles}."
-            add("blocked_by_decision", f"issue:{task['issue']}", task["title"], need)
+            add("blocked_by_decision", f"issue:{task['issue']}", need)
     return items
 
 
@@ -133,12 +127,12 @@ def build_digest_data(
     Records are complete, so an old item that still waits is listed; ``changed`` names what
     was updated at or after ``since``.
     """
-    now = _utc_now()
+    now = _utc_now().replace(microsecond=0)
     since_dt = (
         parse_utc(since, field="--since", exc_cls=CollectorInputError)
         if since is not None
         else default_since(vault, now)
-    ).replace(microsecond=0)
+    )
     projects: list[dict[str, Any]] = []
     for entry in list_projects(vault):
         if not entry["digest"]:
@@ -164,7 +158,7 @@ def build_digest_data(
         )
     return {
         "schema": SCHEMA,
-        "since": format_utc(since_dt),
+        "since": since_dt.isoformat().replace("+00:00", "Z"),
         "collected": format_utc(now),
         # A quiet run writes no note: nothing changed and nothing needs the user.
         "quiet": not any(p["needs_you"] or any(p["changed"].values()) for p in projects),

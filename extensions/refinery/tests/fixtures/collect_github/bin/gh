@@ -63,7 +63,12 @@ def main(argv: list[str]) -> int:
             return 1
         _log({"kind": "list", "object_type": "issues", "args": argv})
         raw = _load("issues.json")
-        assert isinstance(raw, list)
+        has_details = (_fixtures_dir() / "issue_details.json").is_file()
+        details = _load("issue_details.json") if has_details else {}
+        assert isinstance(raw, list) and isinstance(details, dict)
+        for item in raw:  # blockers are recorded once, with the details
+            blocked = details.get(str(item["number"]), {}).get("blockedBy")
+            item.setdefault("blockedBy", blocked or {"nodes": [], "totalCount": 0})
         print(json.dumps([_project_obj(item, fields) for item in raw]))
         return 0
     if len(argv) >= 3 and argv[:2] == ["issue", "view"]:

@@ -10,12 +10,15 @@ import re
 import shutil
 import subprocess
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import Any
+
+from refinery.summary import is_valid_summary
 
 FACTS_SCHEMA = "refinery.facts/1"
 RECORDS_SCHEMA = "refinery.records/1"
@@ -615,43 +618,66 @@ def validate_records(doc: Any, *, label: str = "records") -> dict[str, Any]:
             raise ClaimsInputError(f"{label}.decisions[{i}].issue: expected int or null")
         if "adr" in dec and dec["adr"] is not None and not isinstance(dec["adr"], str):
             raise ClaimsInputError(f"{label}.decisions[{i}].adr: expected str or null")
-        if "issue_state" in dec:
+        # Records written before ADR-0006 have neither field; those with ``pulls`` are newer.
+        if "issue_state" in dec or "pulls" in doc:
             allowed = (None,) if dec.get("issue") is None else ("open", "closed")
-            if dec["issue_state"] not in allowed:
+            if "issue_state" not in dec or dec["issue_state"] not in allowed:
                 raise ClaimsInputError(
                     f"{label}.decisions[{i}].issue_state: expected open or closed with an issue, "
                     "null without one"
                 )
         if dec.get("pr") is not None:
-            _validate_pull(dec["pr"], field=f"{label}.decisions[{i}].pr")
+            _check_pull(dec["pr"], ("number", "state", "draft"), field=f"{label}.decisions[{i}].pr")
+        elif "pulls" in doc and "pr" not in dec:
+            raise ClaimsInputError(f"{label}.decisions[{i}].pr: expected object or null")
 
     # Records written before ADR-0008 have no ``pulls``.
     pulls = doc.get("pulls", [])
     if not isinstance(pulls, list):
         raise ClaimsInputError(f"{label}.pulls: expected a list of objects")
     for i, pull in enumerate(pulls):
-        _validate_pull(pull, field=f"{label}.pulls[{i}]")
+        _check_pull(pull, _PULL_FIELDS, field=f"{label}.pulls[{i}]")
     return doc
 
 
-def _validate_pull(pull: Any, *, field: str) -> None:
-    if not isinstance(pull, dict) or not _is_int(pull.get("number")):
-        raise ClaimsInputError(f"{field}: expected object with int number")
-    if pull.get("state") not in ("open", "closed", "merged"):
-        raise ClaimsInputError(f"{field}.state: expected open, closed or merged")
-    for key in ("bot", "draft", "ready"):
-        if key in pull and not isinstance(pull[key], bool):
-            raise ClaimsInputError(f"{field}.{key}: expected bool")
-    if "checks" in pull and pull["checks"] not in ("pass", "fail", "pending", "none"):
-        raise ClaimsInputError(f"{field}.checks: expected pass, fail, pending or none")
-    if "title" in pull and not isinstance(pull["title"], str):
-        raise ClaimsInputError(f"{field}.title: expected str")
-    for key in ("merged_at", "updated"):
-        if pull.get(key) is not None:
-            _validate_iso_ts(pull[key], field=f"{field}.{key}")
-    summary = pull.get("summary", {"sections": {}})
-    if not isinstance(summary, dict) or not isinstance(summary.get("sections"), dict):
-        raise ClaimsInputError(f"{field}.summary: expected a refinery.summary/1 object")
+def _one_of(*allowed: str) -> Callable[[Any], bool]:
+    return lambda value: isinstance(value, str) and value in allowed
+
+
+def _is_bool(value: Any) -> bool:
+    return isinstance(value, bool)
+
+
+def _is_iso_ts(value: Any) -> bool:
+    try:
+        _validate_iso_ts(value, field="")
+    except ClaimsInputError:
+        return False
+    return True
+
+
+# The fields of a ``pulls`` entry (design section 9).
+_PULL_FIELDS: dict[str, tuple[Callable[[Any], bool], str]] = {
+    "number": (_is_int, "int"),
+    "title": (lambda value: isinstance(value, str), "str"),
+    "bot": (_is_bool, "bool"),
+    "state": (_one_of("open", "closed", "merged"), "open, closed or merged"),
+    "draft": (_is_bool, "bool"),
+    "ready": (_is_bool, "bool"),
+    "merged_at": (lambda value: value is None or _is_iso_ts(value), "UTC timestamp or null"),
+    "checks": (_one_of("pass", "fail", "pending", "none"), "pass, fail, pending or none"),
+    "summary": (is_valid_summary, "refinery.summary/1 object"),
+    "updated": (_is_iso_ts, "UTC timestamp"),
+}
+
+
+def _check_pull(pull: Any, fields: Collection[str], *, field: str) -> None:
+    if not isinstance(pull, dict):
+        raise ClaimsInputError(f"{field}: expected object")
+    for name in fields:
+        is_valid, expected = _PULL_FIELDS[name]
+        if name not in pull or not is_valid(pull[name]):
+            raise ClaimsInputError(f"{field}.{name}: expected {expected}")
 
 
 def load_records(path: Path) -> dict[str, Any]:
@@ -1031,10 +1057,6 @@ def _require_git() -> str:
     return git_bin
 
 
-def _is_git_root(base_dir: Path | None) -> bool:
-    return base_dir is not None and (base_dir / ".git").exists()
-
-
 # Set for example inside a git hook; they would send a query to another repository.
 _GIT_REPO_VARS = frozenset(
     {
@@ -1089,10 +1111,11 @@ def _git_is_tracked(git_bin: str, target: Path) -> bool:
     return proc.returncode == 0 and os.fsencode(target.name) in proc.stdout.split(b"\0")
 
 
-def _is_repo_root(git_bin: str, repo_dir: Path) -> bool:
-    if not _is_git_root(repo_dir):
+def _is_repo_root(repo_dir: Path) -> bool:
+    """Ask git, because it ignores an empty ``.git`` and uses the repository around it."""
+    if not (repo_dir / ".git").exists():
         return False
-    proc = _run_git(git_bin, repo_dir, ["rev-parse", "--show-toplevel"])
+    proc = _run_git(_require_git(), repo_dir, ["rev-parse", "--show-toplevel"])
     top = proc.stdout.rstrip("\n")
     return proc.returncode == 0 and bool(top) and os.path.samefile(top, repo_dir)
 
@@ -1110,13 +1133,12 @@ class EvidenceContext:
         fact_dirs: Sequence[tuple[dict[str, Any], Path]],
         repo_dir: Path | None = None,
     ) -> None:
-        if repo_dir is not None and not _is_repo_root(_require_git(), repo_dir):
+        if repo_dir is not None and not _is_repo_root(repo_dir):
             raise ClaimsInputError("--repo: expected the root directory of a git repository")
         self.facts = facts
         self.records = records
         self.base_dir = base_dir
-        # ``commit:`` and commit-cited ``file:`` handles are read from this repository only.
-        self.git_dir = repo_dir or (base_dir if _is_git_root(base_dir) else None)
+        self._repo_dir = repo_dir
         self.runs = frozenset(runs) if runs is not None else frozenset()
 
         fact_keys: set[str] = set()
@@ -1188,6 +1210,14 @@ class EvidenceContext:
             fact_dirs=validated_fact_dirs,
             repo_dir=repo_dir,
         )
+
+    @cached_property
+    def git_dir(self) -> Path | None:
+        """The only repository that ``commit:`` and commit-cited ``file:`` handles read."""
+        if self._repo_dir is not None:
+            return self._repo_dir
+        base = self.base_dir
+        return base if base is not None and _is_repo_root(base) else None
 
     def _commit_exists(self, sha: str) -> bool:
         if sha in self._commit_cache:

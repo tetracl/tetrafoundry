@@ -423,7 +423,7 @@ def _poisoned_issue_3() -> dict[str, Any]:
     return {
         "3": {
             "updated_at": "2026-12-09T09:00:00+00:00",
-            "task": {"blocked_by": [], "stop_notes": []},
+            "task": {"stop_notes": []},
         }
     }
 
@@ -527,6 +527,12 @@ def test_cache_partial_invalidation_and_blocker_refresh(tmp_path: Path) -> None:
     data5, _, det5 = _collect("r5.jsonl")
     assert det5 == [] and next(t for t in data5["tasks"] if t["issue"] == 3)["blocked_by"] == [2, 6]
 
+    # So does closing #6 of the other repository, although issue #3 itself does not change.
+    issue_details["3"]["blockedBy"]["nodes"][1]["state"] = "CLOSED"
+    _write_json(fx / "issue_details.json", issue_details)
+    data6, _, det6 = _collect("r6.jsonl")
+    assert det6 == [] and next(t for t in data6["tasks"] if t["issue"] == 3)["blocked_by"] == [2]
+
 
 @pytest.mark.parametrize(
     "corrupt_payload",
@@ -544,7 +550,6 @@ def test_cache_partial_invalidation_and_blocker_refresh(tmp_path: Path) -> None:
                 "3": {
                     "updated_at": "2026-12-09T09:00:00+00:00",
                     "task": {
-                        "blocked_by": [],
                         "stop_notes": [{"comment": 1, "created": "2026-12-09T08:30:00+05:00"}],
                     },
                 }
@@ -566,8 +571,7 @@ def test_cache_partial_invalidation_and_blocker_refresh(tmp_path: Path) -> None:
                 "3": {
                     "updated_at": "2026-12-09T09:00:00+00:00",
                     "task": {
-                        "blocked_by": [{"number": 2, "state": [], "same_repo": True}],
-                        "stop_notes": [],
+                        "stop_notes": {},
                     },
                 }
             }
@@ -851,7 +855,7 @@ def test_collect_github_cache_symlink_anchoring_and_review_parser_hardening(
     assert upg_data["unparsed_review_lines"] != 99
     pr11 = next(t["pr"] for t in upg_data["tasks"] if t["pr"] and t["pr"]["number"] == 11)
     assert pr11["summary"]["sections"]["achieved"] != "stale"
-    assert json.loads(old_cache_file.read_text("utf-8"))["schema"] == "refinery.github_cache/2"
+    assert json.loads(old_cache_file.read_text("utf-8"))["schema"] == "refinery.github_cache/3"
 
     # GA6: swapping cache_dir/github to a symlink inside REFINERY_VAULT mid-run must not write
     # into the vault and must warn cleanly while returning valid records.

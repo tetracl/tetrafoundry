@@ -29,6 +29,29 @@ def _records(**sections: Any) -> dict[str, Any]:
     return {"schema": "refinery.records/1", "project": "example", **base, **sections}
 
 
+def _pull(**fields: Any) -> dict[str, Any]:
+    sections = dict.fromkeys(("achieved", "approach", "tried", "issues"), "None.")
+    return {
+        "number": 1,
+        "title": "t",
+        "bot": False,
+        "state": "merged",
+        "draft": False,
+        "ready": False,
+        "merged_at": "2026-12-10T00:00:00Z",
+        "checks": "none",
+        "summary": {"schema": "refinery.summary/1", "sections": sections, "problems": []},
+        "updated": "2026-12-10T00:00:00Z",
+        **fields,
+    }
+
+
+def _decision(**fields: Any) -> dict[str, Any]:
+    pull = {"number": 7, "state": "open", "draft": False}
+    base = {"issue": None, "issue_state": None, "adr": "ADR-0001", "pr": pull}
+    return {**base, "title": "t", "state": "open", **fields}
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> tuple[Path, str]:
     """A repository with a tracked and an untracked file; return it and its commit."""
@@ -93,8 +116,9 @@ def test_repo_option_resolves_commits_from_elsewhere(
     assert main([*distill, *tail, "--repo", str(root)]) == 0
     assert json.loads(capsys.readouterr().out)["main"] == ["a"]
     for command in (check, distill):
-        assert main([*command, *tail, "--repo", str(drafts)]) == 2
-        assert "--repo" in capsys.readouterr().err
+        for bad in (str(drafts), str(drafts / "missing"), "", " "):
+            assert main([*command, *tail, "--repo", bad]) == 2
+            assert "--repo" in capsys.readouterr().err
 
     # Without a cited commit, --repo never supplies a file, tracked or not.
     for name in ("kept.py", "new.py"):
@@ -114,14 +138,16 @@ def test_repo_option_ignores_git_environment_and_checks_the_root(
     (nested / ".git").mkdir(parents=True)
     with pytest.raises(ClaimsInputError, match="--repo"):
         resolve_handle(f"commit:{sha}", [], repo_dir=nested)
+    for handle in (f"commit:{sha}", "file:sub/kept.py"):
+        assert resolve_handle(handle, [], base_dir=root, cited_commit=sha) is not None
+        assert resolve_handle(handle, [], base_dir=nested, cited_commit=sha) is None
     monkeypatch.setenv("GIT_DIR", str(root / ".git"))
     assert resolve_handle(f"commit:{sha}", [], repo_dir=root) == f"git:{sha}"
     assert resolve_handle(f"commit:{sha}", [], repo_dir=other) is None
 
 
 def test_pr_handles_resolve_in_pulls_and_decisions() -> None:
-    decision = {"issue": None, "adr": "ADR-0001", "pr": {"number": 7, "state": "open"}}
-    records = _records(decisions=[decision], pulls=[{"number": 8, "state": "merged"}])
+    records = _records(decisions=[_decision()], pulls=[_pull(number=8)])
     assert resolve_handle("pr:7", [], records) == "records:pr:7"
     assert resolve_handle("pr:8", [], records) == "records:pr:8"
     assert resolve_handle("pr:9", [], records) is None
@@ -129,25 +155,54 @@ def test_pr_handles_resolve_in_pulls_and_decisions() -> None:
 
 
 @pytest.mark.parametrize(
-    ("sections", "field"),
+    ("fields", "named"),
     [
-        ({"pulls": {}}, "pulls"),
-        ({"pulls": None}, "pulls"),
-        ({"pulls": [{"state": "open"}]}, r"pulls\[0\]"),
-        ({"pulls": [{"number": 1, "state": "ready"}]}, r"pulls\[0\].state"),
-        ({"decisions": [{"issue": 1, "issue_state": "merged"}]}, r"decisions\[0\].issue_state"),
-        ({"decisions": [{"issue": None, "issue_state": "open"}]}, r"decisions\[0\].issue_state"),
-        ({"decisions": [{"issue": 1, "issue_state": None}]}, r"decisions\[0\].issue_state"),
-        ({"pulls": [{"number": 1, "state": "open", "draft": "false"}]}, r"pulls\[0\].draft"),
-        ({"pulls": [{"number": 1, "state": "open", "bot": 1}]}, r"pulls\[0\].bot"),
-        ({"pulls": [{"number": 1, "state": "open", "checks": "bogus"}]}, r"pulls\[0\].checks"),
-        ({"pulls": [{"number": 1, "state": "open", "summary": "x"}]}, r"pulls\[0\].summary"),
-        ({"decisions": [{"issue": 1, "pr": {"number": "2"}}]}, r"decisions\[0\].pr"),
+        ({"number": "1"}, "number"),
+        ({"title": None}, "title"),
+        ({"bot": 1}, "bot"),
+        ({"state": "ready"}, "state"),
+        ({"draft": "false"}, "draft"),
+        ({"ready": None}, "ready"),
+        ({"merged_at": "yesterday"}, "merged_at"),
+        ({"checks": "bogus"}, "checks"),
+        ({"checks": []}, "checks"),
+        ({"summary": None}, "summary"),
+        ({"summary": {"schema": "no", "sections": {"achieved": 3}, "problems": []}}, "summary"),
+        ({"updated": None}, "updated"),
     ],
 )
-def test_validate_records_rejects_malformed_new_fields(
-    sections: dict[str, Any], field: str
-) -> None:
-    with pytest.raises(ClaimsInputError, match=field):
-        validate_records(_records(**sections))
-    assert validate_records(_records())["decisions"] == []
+def test_validate_records_checks_every_field_of_pulls(fields: dict[str, Any], named: str) -> None:
+    validate_records(_records(pulls=[_pull(), _pull(merged_at=None, state="open")]))
+    with pytest.raises(ClaimsInputError, match=rf"pulls\[0\]\.{named}"):
+        validate_records(_records(pulls=[_pull(**fields)]))
+    missing = {key: value for key, value in _pull().items() if key != named}
+    with pytest.raises(ClaimsInputError, match=rf"pulls\[0\].*{named}"):
+        validate_records(_records(pulls=[missing]))
+
+
+@pytest.mark.parametrize(
+    ("fields", "named"),
+    [
+        ({"issue": 1, "issue_state": "merged"}, "issue_state"),
+        ({"issue": 1}, "issue_state"),
+        ({"issue_state": "open"}, "issue_state"),
+        ({"pr": {"number": 7, "state": "open"}}, "pr.*draft"),
+        ({"pr": {"number": "7", "state": "open", "draft": False}}, "pr.number"),
+        ({"pr": []}, "pr"),
+    ],
+)
+def test_validate_records_checks_decisions(fields: dict[str, Any], named: str) -> None:
+    validate_records(_records(decisions=[_decision()], pulls=[]))
+    with pytest.raises(ClaimsInputError, match=rf"decisions\[0\]\.{named}"):
+        validate_records(_records(decisions=[_decision(**fields)], pulls=[]))
+
+
+def test_validate_records_accepts_older_records() -> None:
+    """Records from before ADR-0006 and ADR-0008 stay valid; newer ones must be complete."""
+    old = {"issue": 1, "adr": None, "title": "t", "state": "open"}
+    validate_records(_records(decisions=[old]))
+    with pytest.raises(ClaimsInputError, match="issue_state"):
+        validate_records(_records(decisions=[old], pulls=[]))
+    for bad in ({}, None):
+        with pytest.raises(ClaimsInputError, match="pulls"):
+            validate_records(_records(pulls=bad))

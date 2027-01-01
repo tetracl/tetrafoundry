@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -80,8 +81,8 @@ def test_m3_note_sections_and_claims(job: Any) -> None:
     """A10: the sections are in the order of design section 13 and every claim resolves."""
     vault, note = job("vault")
     assert note is not None
-    positions = [note.find(section) for section in SECTIONS]
-    assert -1 not in positions and positions == sorted(positions)
+    headings = [line.lstrip("#").strip() for line in note.splitlines() if line.startswith("#")]
+    assert [heading for heading in headings if heading in SECTIONS] == SECTIONS
     assert "unverified" not in note
 
     # Each project's part carries its own claims, so check each against its own records.
@@ -95,3 +96,7 @@ def test_m3_note_sections_and_claims(job: Any) -> None:
     for project in data["projects"]:
         claims = check_claims(parts[project["name"]], [], project["records"])["claims"]
         assert claims and all(claim["resolved"] for claim in claims), claims
+    # Nothing outside the projects' parts makes a claim that was not checked.
+    kept = Counter(line for part in parts.values() for line in part.splitlines())
+    rest = list((Counter(note.splitlines()) - kept).elements())
+    assert check_claims("\n\n".join(rest), [])["claims"] == []

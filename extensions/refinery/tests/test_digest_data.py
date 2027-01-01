@@ -129,7 +129,7 @@ def test_changed_lists_and_records(run: Any) -> None:
     example = projects["example"]
     assert example["changed"] == {
         "milestones": [],
-        "tasks": ["issue:2"],
+        "tasks": ["issue:2", "pr:10"],
         "pulls": ["pr:14", "pr:15", "pr:20"],
         "explorations": ["issue:9"],
         "decisions": ["issue:8"],
@@ -160,6 +160,9 @@ def test_needs_you_edge_cases(run: Any, tmp_path: Path, monkeypatch: pytest.Monk
     foreign = {"number": 7, "state": "OPEN", "url": "https://github.com/other/lib/issues/7"}
     details["5"]["blockedBy"]["nodes"].append(foreign)
     details["6"]["blockedBy"]["nodes"] = [foreign]
+    # GitHub reports one more blocker of task 16 than it lists.
+    details["16"]["blockedBy"] = {**details["5"]["blockedBy"], "totalCount": 2}
+    details["16"]["blockedBy"]["nodes"] = details["5"]["blockedBy"]["nodes"][:1]
     (example / "issue_details.json").write_text(json.dumps(details), "utf-8")
     # One proposal without a number answers two open decisions; another is ready.
     _edit(example / "issues.json", 8, state="OPEN")
@@ -169,8 +172,11 @@ def test_needs_you_edge_cases(run: Any, tmp_path: Path, monkeypatch: pytest.Monk
 
     items = _by_name(run("--since", SINCE))["example"]["needs_you"]
     assert [item for item in items if item["kind"] == "blocked_by_decision"] == []
-    evidence = [item["evidence"] for item in items if item["kind"] == "decision"]
-    assert evidence == ["issue:7", "issue:8"]
+    # Each question keeps its own title, although one proposal answers both.
+    assert [(i["evidence"], i["title"]) for i in items if i["kind"] == "decision"] == [
+        ("issue:7", "Decision: pivot tolerance"),
+        ("issue:8", "Decision: fixture naming"),
+    ]
     assert [item for item in items if item["evidence"] in {"pr:12", "pr:13"}] == [
         {
             "kind": "adr",
@@ -187,11 +193,46 @@ def test_needs_you_edge_cases(run: Any, tmp_path: Path, monkeypatch: pytest.Monk
     ]
 
 
-def test_since_is_cut_to_whole_seconds(run: Any) -> None:
-    """The printed time is the one that selects changes."""
+def test_closed_foreign_blocker_is_seen_without_a_change_of_the_task(
+    run: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = tmp_path / "gh"
+    shutil.copytree(DIGEST_DIR / "gh", gh)
+    monkeypatch.setenv("FAKE_GH_FIXTURES", str(gh))
+    path = gh / "owner__example" / "issue_details.json"
+    details = json.loads(path.read_text("utf-8"))
+    foreign = {"number": 99, "state": "OPEN", "url": "https://github.com/other/lib/issues/99"}
+    details["5"]["blockedBy"]["nodes"].append(foreign)
+    for state, expected in (("OPEN", []), ("CLOSED", ["issue:5"])):
+        foreign["state"] = state
+        path.write_text(json.dumps(details), "utf-8")
+        items = _by_name(run("--since", SINCE))["example"]["needs_you"]
+        waiting = [i["evidence"] for i in items if i["kind"] == "blocked_by_decision"]
+        assert waiting == expected
+
+
+def test_items_and_changes_name_the_pull_request(
+    run: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = tmp_path / "gh"
+    shutil.copytree(DIGEST_DIR / "gh", gh)
+    monkeypatch.setenv("FAKE_GH_FIXTURES", str(gh))
+    pulls = gh / "owner__example" / "pulls.json"
+    now = "2026-12-09T12:00:00Z"
+    _edit(pulls, 11, title="Jacobi, second attempt", updatedAt=now)
+    _edit(pulls, 12, closingIssuesReferences=_closes(7), updatedAt=now)
+    example = _by_name(run("--since", SINCE))["example"]
+    titles = {item["evidence"]: item["title"] for item in example["needs_you"]}
+    assert titles["pr:11"] == "Jacobi, second attempt"
+    # Only the pull requests changed, not the issues they belong to.
+    assert example["changed"]["tasks"] == ["issue:2", "pr:10", "pr:11"]
+    assert example["changed"]["decisions"] == ["pr:12", "issue:8"]
+
+
+def test_fractional_since_is_exact(run: Any) -> None:
     data = run("--since", "2026-12-09T10:00:00.500Z")
-    assert data["since"] == "2026-12-09T10:00:00Z"
-    assert _by_name(data)["example"]["changed"]["tasks"] == ["issue:2"]
+    assert data["since"] == "2026-12-09T10:00:00.500000Z"
+    assert not any(_by_name(data)["example"]["changed"].values())
 
 
 def test_quiet_flag(run: Any) -> None:
