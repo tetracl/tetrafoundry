@@ -18,8 +18,8 @@
   },
   "ideal": {
     "eli5": "The design now says that Refinery's records keep the summary of a proposed design change. It also says what the digest writes when there is no summary.",
-    "why": "This settles a detail for the developers, and the code does not do it yet.",
-    "routing": "dropped"
+    "why": "A digest is to say so when a proposed design change has no summary, but the code does not do this yet.",
+    "routing": "appendix"
   },
   "approved": false
 }

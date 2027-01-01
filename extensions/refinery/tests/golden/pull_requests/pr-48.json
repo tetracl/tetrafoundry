@@ -21,7 +21,7 @@
   },
   "ideal": {
     "eli5": "Refinery now keeps short extracts of what it has read from GitHub, and normally reuses them while an item is unchanged. They are stored outside the vault.",
-    "why": "Refinery asks GitHub for less when it collects a project again, but a blocker that closes in another repository can show up late.",
+    "why": "Collecting a project again reuses what was already read, but a blocker that closes in another repository can show up late.",
     "routing": "appendix"
   },
   "approved": false

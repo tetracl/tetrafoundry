@@ -10,7 +10,7 @@ host's model writes at milestone gates, and whenever a skill or a prompt changes
 | `project` | The project the pull request belongs to |
 | `input` | The pull request's record as Refinery collected it, with its title |
 | `ideal.eli5` | What changed, in one to three sentences without jargon |
-| `ideal.why` | What it means for the reader, in one sentence; a digest shows this sentence |
+| `ideal.why` | What it means for the reader, in one sentence, like the one a digest shows for an entry |
 | `ideal.routing` | Where the entry belongs: `main`, `appendix` or `dropped` |
 | `approved` | `true` once the maintainer has edited and accepted the entry |
 

@@ -22,7 +22,7 @@
     "updated": "2026-12-18T00:02:19Z"
   },
   "ideal": {
-    "eli5": "Faults in the checking of numbers and the sorting of points are fixed. Reading from GitHub and storing feedback on notes are now safer.",
+    "eli5": "Faults in the checking of numbers and references are fixed. Reading from GitHub and storing feedback on notes got extra safeguards.",
     "why": "Numbers in a draft are now checked with exact arithmetic, even when they are extremely big or small.",
     "routing": "appendix"
   },

@@ -23,7 +23,7 @@
   },
   "ideal": {
     "eli5": "The instructions for agents, here and in the kit, now name Codex Astra at high effort as the reviewer of their work. They also say what to do when that model is not available.",
-    "why": "Projects that take over the new kit text will have their agents' work reviewed by Codex Astra.",
+    "why": "In projects that take over the new kit text, Codex Astra becomes the default reviewer of agents' work.",
     "routing": "appendix"
   },
   "approved": false
