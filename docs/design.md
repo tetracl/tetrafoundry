@@ -340,7 +340,8 @@ without a model.
      "decisions": [{"issue": int|null, "issue_state": "open"|"closed"|null,
                     "adr": str|null,
                     "pr": {"number": int, "state": "open"|"closed"|"merged",
-                           "draft": bool} | null,
+                           "draft": bool,
+                           "summary": refinery.summary/1} | null,  # (ADR-0009)
                     "title": str, "state": "open"|"closed"}],  # (ADR-0006)
      "pulls": [{"number": int, "title": str, "bot": bool,
                 "state": "open"|"closed"|"merged", "draft": bool,
@@ -564,7 +565,8 @@ computed list `needs_you`.
   Explorations closed; Provenance.
 - A pull request's ELI5 is written from its K1 summary. Without a K1 summary
   it says "No summary (pull request predates kit 0.2.0)" instead of
-  inventing one.
+  inventing one. An ADR pull request without a K1 summary says "No summary",
+  because the kit does not ask for one there (ADR-0009).
 - When nothing changed and `needs_you` is empty, no note is written. One line
   goes to the host's log.
 - The digest goes to the vault only (decision 5).

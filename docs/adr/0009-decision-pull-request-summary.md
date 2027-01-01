@@ -1,6 +1,6 @@
 # ADR-0009: Record the summary of ADR pull requests
 
-Status: Proposed
+Status: Accepted
 Date: 2027-01-01
 Decision issue: #77
 Raised by: M3.T1, review round 2 of pull request #76 (finding F2-F8)
@@ -49,4 +49,6 @@ Accept **Option 2**. It gives the digest what section 13 asks for, costs no requ
 
 ## Decision
 
-Open.
+Accepted (Option 2), 2027-01-01, said to the agent in a session:
+
+> "yes, merge PR #76, accept Option 2 and merge PR #78"

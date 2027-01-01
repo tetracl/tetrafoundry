@@ -13,3 +13,4 @@ design.
 | [ADR-0006](0006-decisions-schema-and-file-handle-scope.md) | Separate decision issue/PR state in `refinery.records/1` and clarify `file:` handle scope with `--repo` | Accepted | Sections 3.6, 9, 10, 12, 13 |
 | [ADR-0007](0007-orchestration-roadmap.md) | Plan optional project orchestration alongside Refinery | Accepted | Sections 1, 22 and roadmap M9–M14 |
 | [ADR-0008](0008-digest-pull-requests.md) | Cover every pull request in the digest records | Accepted | Sections 9, 10, 13 |
+| [ADR-0009](0009-decision-pull-request-summary.md) | Record the summary of ADR pull requests | Accepted | Sections 9, 13 |
