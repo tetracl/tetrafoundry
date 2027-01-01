@@ -5,6 +5,7 @@ from __future__ import annotations
 import bisect
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -614,8 +615,13 @@ def validate_records(doc: Any, *, label: str = "records") -> dict[str, Any]:
             raise ClaimsInputError(f"{label}.decisions[{i}].issue: expected int or null")
         if "adr" in dec and dec["adr"] is not None and not isinstance(dec["adr"], str):
             raise ClaimsInputError(f"{label}.decisions[{i}].adr: expected str or null")
-        if dec.get("issue_state") not in (None, "open", "closed"):
-            raise ClaimsInputError(f"{label}.decisions[{i}].issue_state: expected open or closed")
+        if "issue_state" in dec:
+            allowed = (None,) if dec.get("issue") is None else ("open", "closed")
+            if dec["issue_state"] not in allowed:
+                raise ClaimsInputError(
+                    f"{label}.decisions[{i}].issue_state: expected open or closed with an issue, "
+                    "null without one"
+                )
         if dec.get("pr") is not None:
             _validate_pull(dec["pr"], field=f"{label}.decisions[{i}].pr")
 
@@ -633,6 +639,19 @@ def _validate_pull(pull: Any, *, field: str) -> None:
         raise ClaimsInputError(f"{field}: expected object with int number")
     if pull.get("state") not in ("open", "closed", "merged"):
         raise ClaimsInputError(f"{field}.state: expected open, closed or merged")
+    for key in ("bot", "draft", "ready"):
+        if key in pull and not isinstance(pull[key], bool):
+            raise ClaimsInputError(f"{field}.{key}: expected bool")
+    if "checks" in pull and pull["checks"] not in ("pass", "fail", "pending", "none"):
+        raise ClaimsInputError(f"{field}.checks: expected pass, fail, pending or none")
+    if "title" in pull and not isinstance(pull["title"], str):
+        raise ClaimsInputError(f"{field}.title: expected str")
+    for key in ("merged_at", "updated"):
+        if pull.get(key) is not None:
+            _validate_iso_ts(pull[key], field=f"{field}.{key}")
+    summary = pull.get("summary", {"sections": {}})
+    if not isinstance(summary, dict) or not isinstance(summary.get("sections"), dict):
+        raise ClaimsInputError(f"{field}.summary: expected a refinery.summary/1 object")
 
 
 def load_records(path: Path) -> dict[str, Any]:
@@ -1016,10 +1035,26 @@ def _is_git_root(base_dir: Path | None) -> bool:
     return base_dir is not None and (base_dir / ".git").exists()
 
 
+# Set for example inside a git hook; they would send a query to another repository.
+_GIT_REPO_VARS = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+    }
+)
+
+
 def _run_git(git_bin: str, base_dir: Path, args: Sequence[str], *, text: bool = True) -> Any:
     try:
         return subprocess.run(
             [git_bin, "-C", str(base_dir), *args],
+            env={k: v for k, v in os.environ.items() if k not in _GIT_REPO_VARS},
             capture_output=True,
             text=text,
             check=False,
@@ -1048,8 +1083,18 @@ def _git_file_lines(git_bin: str, base_dir: Path, sha: str, rel_path: str) -> in
 
 
 def _git_is_tracked(git_bin: str, target: Path) -> bool:
-    args = ["--literal-pathspecs", "ls-files", "--error-unmatch", "--", target.name]
-    return _run_git(git_bin, target.parent, args).returncode == 0
+    # Git also lists the files below a name that is a directory in the index, so compare.
+    args = ["--literal-pathspecs", "ls-files", "-z", "--", target.name]
+    proc = _run_git(git_bin, target.parent, args, text=False)
+    return proc.returncode == 0 and os.fsencode(target.name) in proc.stdout.split(b"\0")
+
+
+def _is_repo_root(git_bin: str, repo_dir: Path) -> bool:
+    if not _is_git_root(repo_dir):
+        return False
+    proc = _run_git(git_bin, repo_dir, ["rev-parse", "--show-toplevel"])
+    top = proc.stdout.rstrip("\n")
+    return proc.returncode == 0 and bool(top) and os.path.samefile(top, repo_dir)
 
 
 class EvidenceContext:
@@ -1065,7 +1110,7 @@ class EvidenceContext:
         fact_dirs: Sequence[tuple[dict[str, Any], Path]],
         repo_dir: Path | None = None,
     ) -> None:
-        if repo_dir is not None and not _is_git_root(repo_dir):
+        if repo_dir is not None and not _is_repo_root(_require_git(), repo_dir):
             raise ClaimsInputError("--repo: expected the root directory of a git repository")
         self.facts = facts
         self.records = records

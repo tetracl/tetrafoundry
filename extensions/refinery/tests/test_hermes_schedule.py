@@ -15,7 +15,7 @@ VALID = Path(__file__).resolve().parent / "fixtures" / "jobs" / "valid"
 
 
 class FakeScheduler:
-    """The host's scheduled jobs: dictionaries with ``id``, ``name`` and the job's fields."""
+    """The host's scheduled jobs: ``id``, ``name``, ``schedule``, ``timezone`` and the target."""
 
     def __init__(self, jobs: list[dict[str, Any]]) -> None:
         self.jobs = {job["id"]: job for job in jobs}
@@ -56,10 +56,13 @@ def test_m3_schedule_is_idempotent_and_scoped() -> None:
 
     sync_jobs(wanted, scheduler)
     after_first = scheduler.list()
-    ours = {job["name"]: job for job in after_first if job["name"].startswith("refinery-")}
-    assert {(name, job["schedule"], job["timezone"]) for name, job in ours.items()} == {
-        (f"refinery-{job['job']}", job["cron"], wanted["timezone"]) for job in wanted["jobs"]
-    }
+    ours = [job for job in after_first if job["name"].startswith("refinery-")]
+    fields = ("name", "schedule", "timezone", "skill", "command")
+    # Lists, so that a duplicate name is found.
+    assert sorted([job[field] for field in fields] for job in ours) == sorted(
+        [f"refinery-{job['job']}", job["cron"], wanted["timezone"], job["skill"], job["command"]]
+        for job in wanted["jobs"]
+    )
     assert [job for job in after_first if job["id"] in {"1", "2"}] == foreign
     assert set(scheduler.calls) == {"create", "update", "remove"}
 

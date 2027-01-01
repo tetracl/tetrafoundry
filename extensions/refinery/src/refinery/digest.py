@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from refinery.collect import (
+    Collected,
     CollectorError,
     CollectorInputError,
-    collect_with_updates,
+    collect_project,
     format_utc,
     parse_utc,
 )
@@ -66,16 +67,18 @@ def default_since(vault: Path, now: datetime) -> datetime:
     return now - _DEFAULT_PERIOD
 
 
-def open_items(records: dict[str, Any]) -> list[dict[str, str]]:
-    """List what waits for the maintainer, from complete ``refinery.records/1`` records."""
+def open_items(collected: Collected) -> list[dict[str, str]]:
+    """List what waits for the maintainer; ``collected`` must not be cut by ``since``."""
+    records = collected.records
     items: list[dict[str, str]] = []
 
     def add(kind: str, evidence: str, title: str, need: str) -> None:
         items.append({"kind": kind, "evidence": evidence, "title": title, "need": need})
 
     decisions = records["decisions"]
-    adr_numbers = {dec["pr"]["number"] for dec in decisions if dec["pr"] is not None}
-    # A pull request can close several tasks; it is one item.
+    # One proposal can answer several decision issues, and one pull request can close
+    # several tasks; each is one item.
+    adrs = {dec["pr"]["number"]: dec for dec in decisions if dec["pr"] is not None}
     pulls = {
         pull["number"]: (title, pull)
         for title, pull in (
@@ -84,7 +87,7 @@ def open_items(records: dict[str, Any]) -> list[dict[str, str]]:
         )
     }
     for number, (title, pull) in sorted(pulls.items()):
-        if number not in adr_numbers and pull["ready"] and pull["checks"] in _CHECKS_TEXT:
+        if number not in adrs and pull["ready"] and pull["checks"] in _CHECKS_TEXT:
             need = f"Ready for review; {_CHECKS_TEXT[pull['checks']]}."
             add("pull_request", f"pr:{number}", title, need)
 
@@ -93,12 +96,15 @@ def open_items(records: dict[str, Any]) -> list[dict[str, str]]:
         if dec["issue_state"] == "open":
             open_decisions.add(dec["issue"])
             add("decision", f"issue:{dec['issue']}", dec["title"], "Needs an answer.")
-    for dec in decisions:
-        pull = dec["pr"]
-        if pull is not None and pull["state"] == "open":
-            draft = " (still a draft)" if pull["draft"] else ""
-            need = f"Needs a decision on the proposal{draft}."
-            add("adr", f"pr:{pull['number']}", dec["title"], need)
+    for number, dec in sorted(adrs.items()):
+        status = collected.pull_status[number]
+        if status["state"] == "open":
+            need = "Needs a decision on the proposal"
+            if status["draft"]:
+                need += " (still a draft)"
+            elif status["checks"] in _CHECKS_TEXT:
+                need += f"; ready for review; {_CHECKS_TEXT[status['checks']]}"
+            add("adr", f"pr:{number}", dec["title"], f"{need}.")
 
     for ms in records["milestones"]:
         if ms["state"] == "open" and 0 < ms["tasks_total"] == ms["tasks_closed"]:
@@ -106,7 +112,13 @@ def open_items(records: dict[str, Any]) -> list[dict[str, str]]:
             add("gate", f"issue:{ms['issue']}", ms["title"], need)
     for task in records["tasks"]:
         blockers = task["blocked_by"]
-        if task["state"] == "open" and blockers and open_decisions.issuperset(blockers):
+        if (
+            task["state"] == "open"
+            and blockers
+            and open_decisions.issuperset(blockers)
+            # An issue elsewhere can have the same number as a decision here.
+            and task["issue"] not in collected.blocked_elsewhere
+        ):
             handles = ", ".join(f"issue:{number}" for number in blockers)
             need = f"Waits only for a decision: {handles}."
             add("blocked_by_decision", f"issue:{task['issue']}", task["title"], need)
@@ -126,25 +138,25 @@ def build_digest_data(
         parse_utc(since, field="--since", exc_cls=CollectorInputError)
         if since is not None
         else default_since(vault, now)
-    )
+    ).replace(microsecond=0)
     projects: list[dict[str, Any]] = []
     for entry in list_projects(vault):
         if not entry["digest"]:
             continue
         name, role = entry["name"], entry["role"]
         try:
-            records, updates = collect_with_updates(vault, name, cache_dir=cache_dir)
+            collected = collect_project(vault, name, cache_dir=cache_dir)
         except CollectorError as exc:
             raise CollectorError(f"project {name!r}: {exc}") from exc
-        items = open_items(records)
+        items = open_items(collected)
         projects.append(
             {
                 "name": name,
                 "role": role,
-                "records": records,
+                "records": collected.records,
                 "changed": {
                     section: [handle for handle, dt in times.items() if dt >= since_dt]
-                    for section, times in updates.items()
+                    for section, times in collected.updates.items()
                 },
                 "needs_you": items if role == "maintainer" else [],
                 "waiting_for_maintainer": items if role == "follower" else [],

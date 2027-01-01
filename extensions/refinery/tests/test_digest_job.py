@@ -82,12 +82,16 @@ def test_m3_note_sections_and_claims(job: Any) -> None:
     assert note is not None
     positions = [note.find(section) for section in SECTIONS]
     assert -1 not in positions and positions == sorted(positions)
-    assert "Waiting for the maintainer" in note and "unverified" not in note
+    assert "unverified" not in note
 
     # Each project's part carries its own claims, so check each against its own records.
     data = build_digest_data(vault, since=SINCE)
     parts = load_hermes_module("digest_job").project_parts(note)
     assert list(parts) == [project["name"] for project in data["projects"]]
+    # A followed project's items stand in a collapsed callout, and not under "Needs you".
+    before, _, waiting = parts["upstream"].partition("Waiting for the maintainer")
+    assert before.splitlines()[-1].startswith("> [!") and before.rstrip().endswith("]-")
+    assert "issue:21" in waiting and "issue:21" not in before
     for project in data["projects"]:
         claims = check_claims(parts[project["name"]], [], project["records"])["claims"]
         assert claims and all(claim["resolved"] for claim in claims), claims

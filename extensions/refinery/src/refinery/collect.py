@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -36,7 +37,8 @@ _KIT_VERSION_RE = re.compile(
 )
 _MILESTONE_TITLE_RE = re.compile(r"^M(?P<num>\d+):\s*.+$")
 _TASK_TITLE_RE = re.compile(r"^(?P<id>M(?P<m>\d+)\.T(?P<t>\d+)):")
-_ADR_TITLE_RE = re.compile(r"^(?P<adr>ADR-\d+)\b")
+# A proposal can have no number yet; then only the prefix ``ADR-`` is there.
+_ADR_TITLE_RE = re.compile(r"^(?:(?P<adr>ADR-\d+)\b|ADR-)")
 _ROUND_HEADER_RE = re.compile(
     r"^ {0,3}(?:"
     r"#{1,6}[ \t]+.*\bround[ \t]+(?P<r1>\d+)\b"
@@ -91,7 +93,7 @@ def parse_utc(raw: Any, *, field: str, exc_cls: type[Exception] = CollectorError
         raise exc_cls(f"invalid ISO-8601 UTC timestamp for {field}: {raw!r}")
     try:
         return datetime.fromisoformat(raw.strip().replace("Z", "+00:00")).astimezone(UTC)
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         raise exc_cls(f"invalid ISO-8601 UTC timestamp for {field}: {raw!r}") from exc
 
 
@@ -461,7 +463,7 @@ def _pull_record(pr: dict[str, Any]) -> dict[str, Any]:
 
 
 def _decision_record(
-    issue: dict[str, Any] | None, adr: tuple[str, dict[str, Any]] | None
+    issue: dict[str, Any] | None, adr: tuple[str | None, dict[str, Any]] | None
 ) -> tuple[dict[str, Any], datetime]:
     """Merge a ``decision`` issue and its ADR pull request; also return the later update time."""
     adr_id, pr = adr if adr is not None else (None, None)
@@ -928,17 +930,26 @@ def collect_github(
     vault: Path, project: str, *, since: str | None = None, cache_dir: Path | None = None
 ) -> dict[str, Any]:
     """Collect normalised ``refinery.records/1`` data for ``project`` via ``gh``."""
-    return collect_with_updates(vault, project, since=since, cache_dir=cache_dir)[0]
+    return collect_project(vault, project, since=since, cache_dir=cache_dir).records
 
 
-def collect_with_updates(
+@dataclass(frozen=True)
+class Collected:
+    """Records of one project, with facts that ``refinery.records/1`` has no field for."""
+
+    records: dict[str, Any]
+    # When each item was last updated: ``{section: {handle: time}}``.
+    updates: dict[str, dict[str, datetime]]
+    # Open task issues with an open blocker that is not an issue of this repository.
+    blocked_elsewhere: frozenset[int]
+    # State, draft, ready, merge time and checks of every pull request, by number.
+    pull_status: dict[int, dict[str, Any]]
+
+
+def collect_project(
     vault: Path, project: str, *, since: str | None = None, cache_dir: Path | None = None
-) -> tuple[dict[str, Any], dict[str, dict[str, datetime]]]:
-    """Collect records, and when each was last updated: ``{section: {handle: time}}``.
-
-    The times let a caller select what changed from complete records, without a second
-    round of requests. Decisions and milestones carry no time in ``refinery.records/1``.
-    """
+) -> Collected:
+    """Collect one project's records and the facts a digest needs beside them."""
     since_dt = (
         parse_utc(since, field="--since", exc_cls=CollectorInputError)
         if since is not None
@@ -1006,7 +1017,7 @@ def collect_with_updates(
 
     current_pr_keys: dict[str, str] = {}
     prs_by_issue: dict[int, list[dict[str, Any]]] = {}
-    adr_prs: list[tuple[str, dict[str, Any]]] = []
+    adr_prs: list[tuple[str | None, dict[str, Any]]] = []
     all_prs: list[dict[str, Any]] = []
     for pr in raw_pulls:
         if not isinstance(pr, dict) or not _is_int(pr.get("number")):
@@ -1048,6 +1059,7 @@ def collect_with_updates(
         "explorations": {},
         "decisions": {},
     }
+    blocked_elsewhere: set[int] = set()
     listed_prs = {pr["number"] for _adr, pr in adr_prs}
     unparsed_review_lines = 0
     for _m, _t, task_id, issue in sorted(task_issues, key=lambda x: (x[0], x[1], x[3]["number"])):
@@ -1080,6 +1092,10 @@ def collect_with_updates(
                 )
             cache["issues"][ikey] = updated_entry
         blocked_by = _resolve_blocked_by(task_cached["blocked_by"], issue_states=issue_states)
+        if issue["state"] == "open" and any(
+            not b["same_repo"] and b["state"] != "closed" for b in task_cached["blocked_by"]
+        ):
+            blocked_elsewhere.add(issue["number"])
         stop_notes = task_cached["stop_notes"]
         pr_record: dict[str, Any] | None = None
         reviews: list[dict[str, Any]] = []
@@ -1152,7 +1168,7 @@ def collect_with_updates(
             }
         )
 
-    best_adr: dict[int, tuple[str, dict[str, Any]]] = {}
+    best_adr: dict[int, tuple[str | None, dict[str, Any]]] = {}
     for adr_id, pr in adr_prs:
         for num in pr["closing_nums"]:
             if num in decision_issues and (
@@ -1213,4 +1229,9 @@ def collect_with_updates(
         "decisions": decisions,
         "pulls": pulls,
     }
-    return records, updates
+    return Collected(
+        records=records,
+        updates=updates,
+        blocked_elsewhere=frozenset(blocked_elsewhere),
+        pull_status={pr["number"]: _pr_status(pr) for pr in all_prs},
+    )

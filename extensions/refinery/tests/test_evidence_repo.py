@@ -52,6 +52,14 @@ def test_uncited_file_inside_a_repository_must_be_tracked(repo: tuple[Path, str]
     # A name with pathspec characters is compared literally.
     (root / "sub" / "*.py").write_text("x\n", "utf-8")
     assert resolve_handle("file:sub/*.py", [], base_dir=root) is None
+    # An untracked file in the place of a tracked directory is still untracked.
+    (root / "dir").mkdir()
+    (root / "dir" / "x.py").write_text("x\n", "utf-8")
+    run_git(root, "add", "dir/x.py")
+    (root / "dir" / "x.py").unlink()
+    (root / "dir").rmdir()
+    (root / "dir").write_text("x\n", "utf-8")
+    assert resolve_handle("file:dir", [], base_dir=root) is None
     (root / "sub" / "link.py").symlink_to("new.py")
     run_git(root, "add", "sub/link.py")
     assert resolve_handle("file:sub/link.py", [], base_dir=root) is None
@@ -94,6 +102,23 @@ def test_repo_option_resolves_commits_from_elsewhere(
         assert [c["resolved"] for c in claims["claims"]] == [False]
 
 
+def test_repo_option_ignores_git_environment_and_checks_the_root(
+    repo: tuple[Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, sha = repo
+    other = tmp_path / "other"
+    other.mkdir()
+    run_git(other, "init", "-q")
+    # Not a repository of its own: git would fall back to the one around it.
+    nested = root / "nested"
+    (nested / ".git").mkdir(parents=True)
+    with pytest.raises(ClaimsInputError, match="--repo"):
+        resolve_handle(f"commit:{sha}", [], repo_dir=nested)
+    monkeypatch.setenv("GIT_DIR", str(root / ".git"))
+    assert resolve_handle(f"commit:{sha}", [], repo_dir=root) == f"git:{sha}"
+    assert resolve_handle(f"commit:{sha}", [], repo_dir=other) is None
+
+
 def test_pr_handles_resolve_in_pulls_and_decisions() -> None:
     decision = {"issue": None, "adr": "ADR-0001", "pr": {"number": 7, "state": "open"}}
     records = _records(decisions=[decision], pulls=[{"number": 8, "state": "merged"}])
@@ -111,6 +136,12 @@ def test_pr_handles_resolve_in_pulls_and_decisions() -> None:
         ({"pulls": [{"state": "open"}]}, r"pulls\[0\]"),
         ({"pulls": [{"number": 1, "state": "ready"}]}, r"pulls\[0\].state"),
         ({"decisions": [{"issue": 1, "issue_state": "merged"}]}, r"decisions\[0\].issue_state"),
+        ({"decisions": [{"issue": None, "issue_state": "open"}]}, r"decisions\[0\].issue_state"),
+        ({"decisions": [{"issue": 1, "issue_state": None}]}, r"decisions\[0\].issue_state"),
+        ({"pulls": [{"number": 1, "state": "open", "draft": "false"}]}, r"pulls\[0\].draft"),
+        ({"pulls": [{"number": 1, "state": "open", "bot": 1}]}, r"pulls\[0\].bot"),
+        ({"pulls": [{"number": 1, "state": "open", "checks": "bogus"}]}, r"pulls\[0\].checks"),
+        ({"pulls": [{"number": 1, "state": "open", "summary": "x"}]}, r"pulls\[0\].summary"),
         ({"decisions": [{"issue": 1, "pr": {"number": "2"}}]}, r"decisions\[0\].pr"),
     ],
 )
