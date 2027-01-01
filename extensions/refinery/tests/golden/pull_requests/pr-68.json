@@ -1,0 +1,24 @@
+{
+  "project": "tetrafoundry",
+  "input": {
+    "number": 68,
+    "title": "Use the kit's wording in the lesson on closing rex tabs",
+    "state": "merged",
+    "summary": {
+      "schema": "refinery.summary/1",
+      "sections": {
+        "achieved": "The lesson on closing `rex` tabs in the root `AGENTS.md` now uses the same sentences as \"Orchestration\" in `kit/AGENTS.md`, and says when to remove it. Full tier: 191 passed, 2 deselected.",
+        "approach": "The text stays under Lessons. The root \"Orchestration\" section is kit-derived: rule 13 lets it change only in a root kit update, and the pinned-copy check compares it with `v0.2.0`.",
+        "tried": "None.",
+        "issues": "The line no longer names the `rex` commands for closing a pane. The `rex` skill, which agents must read first, describes them."
+      },
+      "problems": []
+    }
+  },
+  "ideal": {
+    "eli5": "A rule for agents in this repository now uses the same words as the kit. It also says when it can be removed.",
+    "why": "Only the wording changed, so nobody has to do anything.",
+    "routing": "dropped"
+  },
+  "approved": false
+}

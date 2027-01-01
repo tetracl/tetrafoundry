@@ -1,0 +1,24 @@
+{
+  "project": "tetrafoundry",
+  "input": {
+    "number": 78,
+    "title": "ADR-0009: Record the summary of ADR pull requests",
+    "state": "merged",
+    "summary": {
+      "schema": "refinery.summary/1",
+      "sections": {
+        "achieved": "The design gives the record of an ADR pull request a `summary` (section 9), and says what the digest writes when there is none (section 13). The plan gives the work to M3.T2. The quick tier passes.",
+        "approach": "One field, `summary`, is added to `decisions[].pr`. The description is already in the list call, so no further request to GitHub is needed, and no existing field changes.",
+        "tried": "None.",
+        "issues": "The code does not record the field until M3.T2. The kit does not ask for summary sections in ADR pull requests, so many will have none. The digest then says so."
+      },
+      "problems": []
+    }
+  },
+  "ideal": {
+    "eli5": "The design now says that Refinery's records keep the summary of a proposed design change. It also says what the digest writes when there is no summary.",
+    "why": "This settles a detail for the developers. The code does not do it yet.",
+    "routing": "dropped"
+  },
+  "approved": false
+}

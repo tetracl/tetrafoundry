@@ -1,0 +1,24 @@
+{
+  "project": "tetrafoundry",
+  "input": {
+    "number": 50,
+    "title": "Switch default reviewer to Codex Astra at high reasoning effort",
+    "state": "merged",
+    "summary": {
+      "schema": "refinery.summary/1",
+      "sections": {
+        "achieved": "Updated `## Reviewers` in `AGENTS.md` and `kit/AGENTS.md` to specify Codex Astra at high reasoning effort and added the corresponding `## Unreleased` entry in `CHANGELOG.md`. Full check tier passed (114 passed, 7 skipped, 2 deselected).",
+        "approach": "Kept model-agnostic prose matching the existing wording (`Codex Astra at high reasoning effort` and fallback text) rather than hardcoding CLI flags. Left `.agents/skills/` and `kit/.agents/skills/` untouched since `review/SKILL.md` already reads the reviewer model from `AGENTS.md`.",
+        "tried": "None.",
+        "issues": "Updating the kit-derived `## Reviewers` section of root `AGENTS.md` ahead of the next kit release tag (`v0.2.0` -> future release) was explicitly approved by the maintainer in session; once ADR-0004 Option 3 is implemented to check root `AGENTS.md` sections against the pinned tag, a kit release update will realign them."
+      },
+      "problems": []
+    }
+  },
+  "ideal": {
+    "eli5": "Agents' work is now reviewed by the model Codex Astra at high effort. This holds for this repository and for the kit that other projects copy.",
+    "why": "Projects get this reviewer as their default with the next kit release. The text also says what to do when that model is not available.",
+    "routing": "main"
+  },
+  "approved": false
+}

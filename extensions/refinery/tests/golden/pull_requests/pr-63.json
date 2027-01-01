@@ -1,0 +1,24 @@
+{
+  "project": "tetrafoundry",
+  "input": {
+    "number": 63,
+    "title": "ADR-0007: Plan optional project orchestration alongside Refinery",
+    "state": "merged",
+    "summary": {
+      "schema": "refinery.summary/1",
+      "sections": {
+        "achieved": "Record ADR-0007 and proposal 0002. Add M9–M14 alongside M3–M8, starting from the M2 collector. These are planning changes only.",
+        "approach": "Keep the kit's milestone IDs, GitHub task state and Refinery's reporting boundary. Start read-only, then test worker handovers and recovery before delegating starts.",
+        "tried": "Considered adding dispatch to Refinery. That would give explanation jobs responsibilities outside their accepted scope.",
+        "issues": "Worker compatibility and capacity reporting need pilot validation. M14 requires a separate adopted kit change. No agent permissions or CI settings change here."
+      },
+      "problems": []
+    }
+  },
+  "ideal": {
+    "eli5": "There is now a plan for a part that coordinates the agents working on a project. It stays separate from Refinery, and it only reads at first; starting agents comes after trials.",
+    "why": "Nothing changes yet, and agents get no new permissions. Trials still have to show which agents it can work with.",
+    "routing": "appendix"
+  },
+  "approved": false
+}

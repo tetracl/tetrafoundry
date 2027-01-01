@@ -1,0 +1,24 @@
+{
+  "project": "tetrafoundry",
+  "input": {
+    "number": 60,
+    "title": "M2 follow-ups (#54, #55): fix claims/distill bugs and harden collector/vault",
+    "state": "merged",
+    "summary": {
+      "schema": "refinery.summary/1",
+      "sections": {
+        "achieved": "Completed the `#54` and `#55` M2 gate follow-ups and applied all Round 1 (`7544c43`) and Round 2 (`231cf0c`) fixes. Unified exact `Decimal` loading, arbitrary-exponent `ROUND_HALF_EVEN` matching, contextual-year/URL/emphasis/commit rules, single-pass `EvidenceContext`, and §3.8 redaction across `claims.py`, `distill.py`, and `cli.py`. Hardened `collect.py` cache anchoring (`refinery.github_cache/2`), `summary.py`/`collect.py` review parsing, and case-canonical vault-scoped feedback in `vault.py`. Full tier: 153 passed, 2 deselected.",
+        "approach": "Centralized JSON loading, exact `(mantissa, exponent)` rounding and comparison, §3.8 redaction, fact-key validation, and indexed `EvidenceContext` in `claims.py` (passing pre-validated contexts from `cli.py`). Used pure integer digit/exponent rounding to avoid `Decimal` `Emin`/`Emax` limits. Extracted `iter_markdown_lines` in `summary.py`, revalidated anchored `dir_fd` identity before every `os.mkdir` and `os.rename` in `collect.py`, and canonicalized vault paths via `fcntl.F_GETPATH` (macOS) / `resolve` (Linux) for case-insensitive stability.",
+        "tried": "Initially opened `/` as the cache walk anchor (failed with `EPERM` under restricted parent directories), and used `Decimal.Context` with `MIN_EMIN`/`MAX_EMAX` (underflowed on `1e-1000000000000000000`); replaced with deepest-existing-ancestor `dir_fd` anchoring and exact integer coefficient/exponent rounding.",
+        "issues": "- `test_distill_hostname_invariance_and_handle_cache` spies on `EvidenceContext.resolve_handle` (`GA13`); acceptance tests A1–A12 are untouched.\n- `load_feedback_items()` keeps `vault=None` optional for compatibility with existing M2.T5 tests and pre-`GR14` entries; M6 harvest callers should pass `vault=`."
+      },
+      "problems": []
+    }
+  },
+  "ideal": {
+    "eli5": "Faults found in the review of the last milestone are fixed. They were in the checking of numbers, the sorting of points, the reading of GitHub and the writing of notes.",
+    "why": "Every note depends on these parts. The work repairs them and adds no new command.",
+    "routing": "appendix"
+  },
+  "approved": false
+}

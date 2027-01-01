@@ -1,0 +1,24 @@
+{
+  "project": "tetrafoundry",
+  "input": {
+    "number": 49,
+    "title": "M2.T4: implement fact sheets and claim checker (tf-refinery check-claims)",
+    "state": "merged",
+    "summary": {
+      "problems": [],
+      "schema": "refinery.summary/1",
+      "sections": {
+        "achieved": "Implemented `refinery.claims` (`load_fact_sheet`, `load_records`, `resolve_handle`, `check_claims`) and wired `tf-refinery check-claims <draft.md> --facts <file>... [--records <file>]`. Enabled acceptance test A6 (`test_m2_check_claims_fixtures`) with fixtures and added 8 unit test functions. Full check tier passed (114 passed, 7 skipped, 2 deselected).",
+        "approach": "Validated `refinery.facts/1` strictly (UTC timestamps, duplicate keys, non-finite constants, numeric noise) and validated the `refinery.records/1` fields read by the checker. Masked fenced and 4-space indented code blocks, HTML comments, paragraph-scoped inline code, URLs, handles, wrapped/loose list ordinals, dates/clock times, versions, and `refinery.<name>/<n>` tags while preserving line offsets. Used `decimal.Context` for exact significant-digit rounding, known-unit suffixes (plus `x<num>`/`×<num>` and percent `/100`), and sentence-scoped comparison and commit-file resolution.",
+        "issues": "In M2, `run:<run_id>` stays unresolved in CLI mode until M5 adds the run index (`runs` parameter works on Python API). Through the CLI, `commit:` and `file:` resolve relative to the draft's directory (`.git` must sit there for `commit:`; a `--repo` flag is deferred to an M3/M4 ADR). Numbers with unknown attached units (e.g. `2.5h`, `2048x2048`) stay unresolved, and handles inside inline code spans are ignored per plan T4.",
+        "tried": "Initially ran HTML-comment masking before inline-code masking and used a broad `word-<digits>` identifier mask; replaced with one left-to-right comment/code pass and dropped the broad identifier mask so `top-5` is checked. Also replaced a single-line list-ordinal toggle with list-state tracking so wrapped and loose list items stay masked."
+      }
+    }
+  },
+  "ideal": {
+    "eli5": "A new command looks up the numbers and references of a draft text in the recorded data. It reports each one that it cannot find.",
+    "why": "A number that nobody recorded is noticed before the text is used. A number joined to a unit the command does not know is reported too, even when it is right.",
+    "routing": "appendix"
+  },
+  "approved": false
+}

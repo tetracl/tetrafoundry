@@ -1,0 +1,24 @@
+{
+  "project": "tetrafoundry",
+  "input": {
+    "number": 81,
+    "title": "M3.T2: Hermes plugin, skills and the digest job",
+    "state": "merged",
+    "summary": {
+      "problems": [],
+      "schema": "refinery.summary/1",
+      "sections": {
+        "achieved": "The Hermes plugin with seven tools and its slash commands, three skills, a setup guide, and the digest job. ADR pull requests now carry their summary in the records (ADR-0009). On Hermes's own scheduler, `/refinery-schedule` changed only `refinery-` jobs, and a second run changed nothing.",
+        "approach": "Code selects, routes, checks and assembles; the model returns only texts and scores, in a fixed form. Code adds the evidence handles; a text that cites another source is redrafted, then marked. Model text is reduced to one plain line, because fences, comments and links could hide a claim or load something. Scheduling goes through Hermes's own tool, not its internals.",
+        "issues": "No run with a real model yet: the tests use recorded and invented answers. The gate has one. Quantities written as words, names of other hosts and unusual secrets are not detected. A closed exploration appears again when someone comments on it. A digest over many projects asks the model for one project after the other, and could reach Hermes's time limit for a tool. The fixes of the last review round were not reviewed again.",
+        "tried": "Registering `/refine`: Hermes refuses names of built-in commands. Rewriting a digest note from fresh data for `/refine-note`: an old note would then describe the present. It now rewrites only the lines the model wrote."
+      }
+    }
+  },
+  "ideal": {
+    "eli5": "Refinery can now write its digest inside Hermes, the program that runs the AI model and the schedule. The model supplies only the wording and the ratings; ordinary code selects the facts, checks them and puts the note together.",
+    "why": "You can set it up and try it on your own projects. Read the first notes with care, because it has not yet run with a real model.",
+    "routing": "main"
+  },
+  "approved": false
+}
