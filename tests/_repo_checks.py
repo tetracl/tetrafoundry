@@ -11,6 +11,8 @@ import tarfile
 from collections import Counter
 from pathlib import Path
 
+from refinery.summary import iter_markdown_lines
+
 from tests._helpers import REPO_ROOT as REPO_ROOT
 from tests._helpers import run_git
 
@@ -25,6 +27,10 @@ EXPECTED_LICENSE_SHA256: dict[str, str] = {
 # the rules numbered 11 and up are project text too; every other section is kit-derived.
 _PROJECT_SECTIONS = frozenset({"Checks", "Protected paths", "Lessons"})
 _LAST_KIT_RULE = 10
+_RULE_RE = re.compile(r"(\d+)\. ")
+_RULE_INDENT = "    "
+_ATX_H2_RE = re.compile(r" {0,3}##(?:[ \t]+(?P<title>.*?))?(?:[ \t]+#+)?[ \t]*")
+_SETEXT_H2_UNDERLINE_RE = re.compile(r" {0,3}-+[ \t]*")
 
 # Drift the maintainer approved ahead of a kit release: (tag, section) -> SHA-256 of the exact
 # section text. An entry stops applying once the root copy is pinned to a newer tag; remove it
@@ -311,24 +317,62 @@ def _walk_tree(root: Path, rel_prefix: str) -> tuple[dict[str, Path], dict[str, 
     return files, symlinks
 
 
-def _kit_derived_sections(agents_md: bytes) -> list[tuple[str, str]]:
-    """Split AGENTS.md into its kit-derived level-2 sections, as (heading, exact text)."""
-    sections: list[tuple[str, str]] = []
-    for text in re.split(r"(?m)^(?=## )", agents_md.decode("utf-8"))[1:]:
-        heading = text.split("\n", 1)[0].removeprefix("## ").strip()
-        if heading in _PROJECT_SECTIONS:
+def _level2_sections(text: str) -> list[tuple[str, list[str]]]:
+    """Split Markdown at level-2 headings outside code fences and HTML comments."""
+    lines = text.split("\n")
+    shown = [not (in_fence or in_comment) for _, in_fence, in_comment in iter_markdown_lines(text)]
+    starts: list[tuple[int, str]] = []
+    for i, line in enumerate(lines):
+        if not shown[i]:
             continue
-        if heading == "Rules":
-            text = "".join(
-                block
-                for block in re.split(r"(?m)^(?=\d+\. )", text)
-                if not (number := re.match(r"\d+", block)) or int(number[0]) <= _LAST_KIT_RULE
-            )
-        sections.append((heading, text))
-    return sections
+        if heading := _ATX_H2_RE.fullmatch(line):
+            starts.append((i, heading["title"] or ""))
+        elif (
+            line.strip()
+            and i + 1 < len(lines)
+            and shown[i + 1]
+            and _SETEXT_H2_UNDERLINE_RE.fullmatch(lines[i + 1])
+        ):
+            starts.append((i, line.strip()))
+    ends = [i for i, _ in starts[1:]] + [len(lines)]
+    return [(title, lines[i:end]) for (i, title), end in zip(starts, ends, strict=True)]
+
+
+def _without_project_rules(lines: list[str]) -> list[str]:
+    """Drop the rules numbered 11 and up, each with its indented or blank continuation lines.
+
+    Everything else is kept, so text in any other form still has to match the kit.
+    """
+    kept: list[str] = []
+    in_project_rule = False
+    for line in lines:
+        if rule := _RULE_RE.match(line):
+            in_project_rule = int(rule[1]) > _LAST_KIT_RULE
+        elif line.strip() and not line.startswith(_RULE_INDENT):
+            in_project_rule = False
+        if not in_project_rule:
+            kept.append(line)
+    return kept
+
+
+def _kit_derived_sections(agents_md: bytes) -> list[tuple[str, str]]:
+    """Return the kit-derived level-2 sections of AGENTS.md, as (heading, exact text)."""
+    return [
+        (
+            heading,
+            "".join(
+                f"{line}\n"
+                for line in (_without_project_rules(lines) if heading == "Rules" else lines)
+            ),
+        )
+        for heading, lines in _level2_sections(agents_md.decode("utf-8"))
+        if heading not in _PROJECT_SECTIONS
+    ]
 
 
 def _check_agents_md_sections(root_md: bytes, kit_md: bytes, tag: str) -> list[str]:
+    if b"\r" in root_md:
+        return ["AGENTS.md: contains carriage returns; the kit uses LF line endings"]
     actual: dict[str, list[str]] = {}
     for heading, text in _kit_derived_sections(root_md):
         actual.setdefault(heading, []).append(text)
