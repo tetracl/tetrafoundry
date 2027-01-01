@@ -26,5 +26,5 @@
     "why": "If your project copies the kit, merge the new rule on closing rex tabs by hand after the next release.",
     "routing": "main"
   },
-  "approved": false
+  "approved": true
 }

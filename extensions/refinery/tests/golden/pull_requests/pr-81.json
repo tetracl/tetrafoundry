@@ -24,5 +24,5 @@
     "why": "You can set up the digest in Hermes and try it, but read the first notes with care because it has not yet run with a real model.",
     "routing": "main"
   },
-  "approved": false
+  "approved": true
 }

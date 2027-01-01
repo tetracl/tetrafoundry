@@ -21,5 +21,5 @@
     "why": "A digest is to say so when a proposed design change has no summary, but the code does not do this yet.",
     "routing": "appendix"
   },
-  "approved": false
+  "approved": true
 }

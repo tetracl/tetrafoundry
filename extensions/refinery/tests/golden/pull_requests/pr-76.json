@@ -24,5 +24,5 @@
     "why": "You can now run a command to check your job settings, and another to see what waits for the maintainer.",
     "routing": "main"
   },
-  "approved": false
+  "approved": true
 }

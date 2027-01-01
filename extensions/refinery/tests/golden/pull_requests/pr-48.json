@@ -24,5 +24,5 @@
     "why": "Collecting a project again reuses what was already read, but a blocker that closes in another repository can show up late.",
     "routing": "appendix"
   },
-  "approved": false
+  "approved": true
 }
