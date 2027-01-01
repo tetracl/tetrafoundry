@@ -211,6 +211,21 @@ def test_closed_foreign_blocker_is_seen_without_a_change_of_the_task(
         assert waiting == expected
 
 
+def test_unreadable_blocker_is_not_taken_for_a_decision(
+    run: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = tmp_path / "gh"
+    shutil.copytree(DIGEST_DIR / "gh", gh)
+    monkeypatch.setenv("FAKE_GH_FIXTURES", str(gh))
+    path = gh / "owner__example" / "issue_details.json"
+    details = json.loads(path.read_text("utf-8"))
+    nodes = details["5"]["blockedBy"]["nodes"]
+    details["5"]["blockedBy"] = {"nodes": [*nodes, None], "totalCount": 2}
+    path.write_text(json.dumps(details), "utf-8")
+    items = _by_name(run("--since", SINCE))["example"]["needs_you"]
+    assert "issue:5" not in [item["evidence"] for item in items]
+
+
 def test_items_and_changes_name_the_pull_request(
     run: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -75,6 +75,12 @@ def test_uncited_file_inside_a_repository_must_be_tracked(repo: tuple[Path, str]
     # A name with pathspec characters is compared literally.
     (root / "sub" / "*.py").write_text("x\n", "utf-8")
     assert resolve_handle("file:sub/*.py", [], base_dir=root) is None
+    # Git's own files are never evidence, also where a tracked file has the same name.
+    (root / "config").write_text("x\n", "utf-8")
+    run_git(root, "add", "config")
+    assert resolve_handle("file:config", [], base_dir=root) is not None
+    assert resolve_handle("file:.git/config", [], base_dir=root) is None
+    assert resolve_handle("file:config", [], base_dir=root / ".git") is None
     # An untracked file in the place of a tracked directory is still untracked.
     (root / "dir").mkdir()
     (root / "dir" / "x.py").write_text("x\n", "utf-8")
@@ -186,6 +192,8 @@ def test_validate_records_checks_every_field_of_pulls(fields: dict[str, Any], na
         ({"issue": 1, "issue_state": "merged"}, "issue_state"),
         ({"issue": 1}, "issue_state"),
         ({"issue_state": "open"}, "issue_state"),
+        ({"state": "closed"}, "state"),
+        ({"issue": 1, "issue_state": "open", "pr": None, "state": "closed"}, "state"),
         ({"pr": {"number": 7, "state": "open"}}, "pr.*draft"),
         ({"pr": {"number": "7", "state": "open", "draft": False}}, "pr.number"),
         ({"pr": []}, "pr"),
@@ -203,6 +211,10 @@ def test_validate_records_accepts_older_records() -> None:
     validate_records(_records(decisions=[old]))
     with pytest.raises(ClaimsInputError, match="issue_state"):
         validate_records(_records(decisions=[old], pulls=[]))
+    # Either new field alone is half an upgrade.
+    for half in ({"issue_state": "open"}, {"pr": None}):
+        with pytest.raises(ClaimsInputError, match=r"decisions\[0\]"):
+            validate_records(_records(decisions=[{**old, **half}]))
     for bad in ({}, None):
         with pytest.raises(ClaimsInputError, match="pulls"):
             validate_records(_records(pulls=bad))

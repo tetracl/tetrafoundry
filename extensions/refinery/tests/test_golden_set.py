@@ -17,6 +17,10 @@ def test_m3_golden_pull_requests_approved() -> None:
     approved = [entry for entry in entries if entry["approved"] is True]
     assert len({entry["input"]["number"] for entry in approved}) >= 10
     for entry in approved:
+        assert entry["input"]["state"] == "merged"
         assert entry["input"]["summary"]["problems"] == []
+        sections = entry["input"]["summary"]["sections"]
+        assert set(sections) == {"achieved", "approach", "tried", "issues"}
+        assert all(text.strip() for text in sections.values())
         assert entry["ideal"]["eli5"].strip() and entry["ideal"]["why"].strip()
         assert entry["ideal"]["routing"] in {"main", "appendix", "dropped"}

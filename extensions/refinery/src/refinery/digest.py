@@ -53,7 +53,8 @@ def default_since(vault: Path, now: datetime) -> datetime:
     """Return the time of the newest digest note, or 24 hours before ``now`` without one.
 
     A note whose time is missing, unreadable or in the future is passed over for the next
-    older one, so a damaged note makes the period longer and never hides a change.
+    older one, which makes the period longer. If no note has a usable time, the 24 hours
+    apply, and changes from before them are not listed.
     """
     folder = Path(vault) / "Refinery" / "Digests"
     names = [p for p in folder.glob("* Digest.md") if _NOTE_NAME_RE.fullmatch(p.name)]

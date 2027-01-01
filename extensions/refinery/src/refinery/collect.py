@@ -354,11 +354,13 @@ def _extract_blocker_entries(raw_blocked: Any, *, repo: str) -> list[dict[str, A
 
 
 def _blockers_complete(raw_blocked: Any) -> bool:
-    """Return ``False`` when GitHub counts more blockers than it lists."""
-    if not isinstance(raw_blocked, dict) or not _is_int(raw_blocked.get("totalCount")):
+    """Return ``False`` when GitHub counts more blockers than it lists in a readable form."""
+    if not isinstance(raw_blocked, dict):
         return True
     nodes = raw_blocked.get("nodes")
-    return isinstance(nodes, list) and len(nodes) >= raw_blocked["totalCount"]
+    readable = [n for n in nodes or [] if isinstance(n, dict) and _is_int(n.get("number"))]
+    total = raw_blocked.get("totalCount")
+    return len(readable) >= max(len(nodes or []), total if _is_int(total) else 0)
 
 
 def _resolve_blocked_by(

@@ -619,7 +619,8 @@ def validate_records(doc: Any, *, label: str = "records") -> dict[str, Any]:
         if "adr" in dec and dec["adr"] is not None and not isinstance(dec["adr"], str):
             raise ClaimsInputError(f"{label}.decisions[{i}].adr: expected str or null")
         # Records written before ADR-0006 have neither field; those with ``pulls`` are newer.
-        if "issue_state" in dec or "pulls" in doc:
+        upgraded = "issue_state" in dec or "pr" in dec or "pulls" in doc
+        if upgraded:
             allowed = (None,) if dec.get("issue") is None else ("open", "closed")
             if "issue_state" not in dec or dec["issue_state"] not in allowed:
                 raise ClaimsInputError(
@@ -628,8 +629,15 @@ def validate_records(doc: Any, *, label: str = "records") -> dict[str, Any]:
                 )
         if dec.get("pr") is not None:
             _check_pull(dec["pr"], ("number", "state", "draft"), field=f"{label}.decisions[{i}].pr")
-        elif "pulls" in doc and "pr" not in dec:
+        elif upgraded and "pr" not in dec:
             raise ClaimsInputError(f"{label}.decisions[{i}].pr: expected object or null")
+        if upgraded:
+            states = (dec["issue_state"], (dec["pr"] or {}).get("state"))
+            if dec.get("state") != ("open" if "open" in states else "closed"):
+                raise ClaimsInputError(
+                    f"{label}.decisions[{i}].state: expected open if the issue or the pull request "
+                    "is open, else closed"
+                )
 
     # Records written before ADR-0008 have no ``pulls``.
     pulls = doc.get("pulls", [])
@@ -1250,9 +1258,10 @@ class EvidenceContext:
     def _is_untracked(self, target: Path) -> bool:
         """Return ``True`` for a file inside a git repository that git does not track."""
         if target not in self._untracked_cache:
-            self._untracked_cache[target] = any(
-                (parent / ".git").exists() for parent in target.parents
-            ) and not _git_is_tracked(_require_git(), target)
+            self._untracked_cache[target] = ".git" in target.parts or (
+                any((parent / ".git").exists() for parent in target.parents)
+                and not _git_is_tracked(_require_git(), target)
+            )
         return self._untracked_cache[target]
 
     def _disk_lines(self, target: Path) -> int | None:
