@@ -88,7 +88,7 @@ def register(ctx: Any) -> None:
             "[project] <pr:12 or file>",
         ),
         (
-            "refine",
+            "refine-note",
             lambda raw: refine(_scorer(HostModel(ctx.llm), "refine"), raw),
             "Rewrite the texts of a digest note",
             "<date or latest> [what to change]",

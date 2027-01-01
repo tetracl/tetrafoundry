@@ -1,4 +1,4 @@
-"""``/refine``: rewrite the texts of a digest note as the user wishes."""
+"""``/refine-note``: rewrite the texts of a digest note as the user wishes."""
 
 from __future__ import annotations
 
@@ -18,7 +18,10 @@ from .digest_job import (
 )
 from .evidence import UNVERIFIED, Evidence, Row, cite, confine, handles_in, plain, settle
 
-USAGE = "Usage: /refine <date or latest> [what to change]\nOnly digest notes can be refined so far."
+USAGE = (
+    "Usage: /refine-note <date or latest> [what to change]\n"
+    "Only digest notes can be refined so far."
+)
 
 _TARGET_RE = re.compile(
     r"(?:Refinery/)?(?:Digests/)?(?P<date>\d{4}-\d{2}-\d{2}|latest)(?: Digest)?(?:\.md)?"
@@ -91,7 +94,7 @@ def _rewrite(score: Score, project: str, old: dict[int, str], wish: str) -> dict
 
 
 def refine(score: Score, raw_args: str) -> str:
-    """Answer ``/refine <note> <what to change>``."""
+    """Answer ``/refine-note <note> <what to change>``."""
     target = _TARGET_RE.fullmatch(raw_args.strip())
     if target is None:
         return USAGE

@@ -14,7 +14,7 @@ from _hermes import HERMES_DIR
 
 from tests._helpers import tf_refinery_bin
 
-COMMANDS = {"explain", "feedback", "refine", "apply-proposals", "refinery-schedule"}
+COMMANDS = {"explain", "feedback", "refine-note", "apply-proposals", "refinery-schedule"}
 PROBE = """
 import json, os
 os.environ["HERMES_HOME"] = os.environ["PROBE_HOME"]

@@ -1,4 +1,4 @@
-"""Tests for the texts the Hermes plugin writes: digest, /explain and /refine."""
+"""Tests for the texts the Hermes plugin writes: digest, /explain and /refine-note."""
 
 from __future__ import annotations
 

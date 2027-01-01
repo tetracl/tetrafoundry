@@ -68,7 +68,7 @@ you have chosen in Hermes for short texts and scores.
 | "Write the digest" | Writes `Refinery/Digests/<date> Digest.md`: what changed and what needs you |
 | `/explain [project] pr:12` | Explains a pull request from its summary |
 | `/explain [project] path/to/file` | Explains a file at the newest commit of your checkout. The file goes to your model |
-| `/refine <date or latest> [what to change]` | Rewrites the texts of a digest note |
+| `/refine-note <date or latest> [what to change]` | Rewrites the texts of a digest note |
 | `/refinery-schedule` | Makes the scheduled jobs match `Deployment.md`. It changes only jobs whose name starts with `refinery-` |
 | `/feedback`, `/apply-proposals` | Not available yet |
 
