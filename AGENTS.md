@@ -182,7 +182,7 @@ A change of behaviour here stops the task; ask first.
 | `kit/` | Any change: it reaches every project that copies the kit | `tests/test_kit_consistency.py` (`CHANGELOG.md` entry under "Unreleased" or matching release bump) |
 | `kit/AGENTS.md` version comment, `CITATION.cff` version | Must name the same version, equal to the newest released heading in `CHANGELOG.md` | `tests/test_kit_consistency.py::test_kit_version_alignment_live` |
 | `LICENSE`, `LICENSE-KIT` | The licences | `tests/test_repo_checks.py::test_license_checksums_live` (SHA-256 checksums) |
-| `.agents/`, `.claude/`, kit-derived sections of `AGENTS.md` | The pinned workflow (rule 13) | `tests/test_pinned_copy.py::test_m1_pinned_copy_matches_tag` (same as `kit/` at the tag in the root version comment) |
+| `.agents/`, `.claude/`, `CLAUDE.md`, kit-derived sections of `AGENTS.md` | The pinned workflow (rule 13) | `tests/test_pinned_copy.py::test_m1_pinned_copy_matches_tag` (`.agents/`, `.claude/skills/`, `CLAUDE.md` and the kit-derived sections of `AGENTS.md` are the same as `kit/` at the tag in the root version comment; approved exceptions are listed in `tests/_repo_checks.py`) |
 
 ## Lessons
 
