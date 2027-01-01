@@ -14,3 +14,4 @@ design.
 | [ADR-0007](0007-orchestration-roadmap.md) | Plan optional project orchestration alongside Refinery | Accepted | Sections 1, 22 and roadmap M9–M14 |
 | [ADR-0008](0008-digest-pull-requests.md) | Cover every pull request in the digest records | Accepted | Sections 9, 10, 13 |
 | [ADR-0009](0009-decision-pull-request-summary.md) | Record the summary of ADR pull requests | Accepted | Sections 9, 13 |
+| [ADR-0010](0010-refine-command-name.md) | Rename the command that rewords a digest note | Accepted | Section 18 |

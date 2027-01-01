@@ -1,6 +1,6 @@
 # ADR-0010: Rename the command that rewords a digest note
 
-Status: Proposed
+Status: Accepted
 Date: 2027-01-01
 Decision issue: #79
 Raised by: M3.T2
@@ -45,4 +45,6 @@ Accept **Option 2**. It keeps the function and the explicit command, and needs n
 
 ## Decision
 
-Open.
+Accepted (Option 2), 2027-01-01, said to the agent in a session, in answer to the question whether ADR-0010 is accepted with Option 2, among others:
+
+> "yes to all, merge PR #80 and run the extra round"
