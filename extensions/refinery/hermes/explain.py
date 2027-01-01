@@ -39,6 +39,10 @@ _FILE_ASPECTS = {
 }
 
 
+def _shown(title: str) -> str:
+    return f"“{quoted(title)[1:-1]}”"
+
+
 def _explain(
     score: Score,
     subject: dict[str, Any],
@@ -46,6 +50,7 @@ def _explain(
     handles: list[str],
     evidence: Evidence,
 ) -> str:
+    """Return the answer as plain text, because Hermes may show it without reading Markdown."""
     source = [subject.get("content") or "", *(subject.get("summary") or {}).values()]
     allowed = {*handles, *handles_in(*handles, subject["title"], *source)}
     brief = {**subject, "items": [{"id": key, "about": text} for key, text in aspects.items()]}
@@ -62,20 +67,20 @@ def _explain(
             if not text
         ]
         lines = [
-            f"**{subject['kind']} {quoted(subject['title'])}**",
+            # A code span until the claims are checked: a title makes none.
+            f"{subject['kind']} {quoted(subject['title'])}",
             "",
             cite(eli5, *handles) if eli5 else NOT_WRITTEN,
             "",
-            "**What matters**",
-            "",
+            "What matters:",
             *([f"- {texts[key]}" for key in routing["main"]] or ["- Nothing that needs you."]),
             "",
-            f"**So what:** {so_what or NOT_WRITTEN}",
+            f"So what: {so_what or NOT_WRITTEN}",
         ]
         if routing["appendix"]:
             details = [f"- {texts[key]}" for key in routing["appendix"]]
-            lines += ["", "**Details**", "", *details]
-        lines += ["", f"**Sources:** {', '.join(handles)}"]
+            lines += ["", "Details:", *details]
+        lines += ["", f"Sources: {', '.join(handles)}"]
         if routing["dropped"]:
             reasons = [f"{aspects[key]} ({why})" for key, why in routing["reasons"].items()]
             lines += ["", f"Left out: {'; '.join(reasons)}."]
@@ -86,7 +91,9 @@ def _explain(
             problems += wrong
         return rows, problems
 
-    return "\n".join(line for _, line in settle(lambda p: score(brief, p), render, evidence))
+    title, *lines = (line for _, line in settle(lambda p: score(brief, p), render, evidence))
+    title = title.replace(quoted(subject["title"]), _shown(subject["title"]))
+    return "\n".join([title, *(ln.replace("&lt;", "<").replace("&gt;", ">") for ln in lines)])
 
 
 def find_pull(records: dict[str, Any], number: int) -> dict[str, Any] | None:
@@ -113,7 +120,7 @@ def explain_pull(score: Score, project: str, number: int) -> str:
         raise CommandError(f"project {project!r} has no pull request {number} in its records")
     handle = f"pr:{number}"
     if missing := missing_summary(pull):
-        return f"{pull['kind']} {quoted(pull['title'])} ({handle}): {missing}"
+        return f"{pull['kind']} {_shown(pull['title'])} ({handle}): {missing}"
     subject = {
         **guidance(project),
         "kind": pull["kind"],
