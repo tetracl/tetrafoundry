@@ -1,6 +1,6 @@
 # ADR-0008: Cover every pull request in the digest records
 
-Status: Proposed
+Status: Accepted
 Date: 2027-01-01
 Decision issue: #69
 Raised by: planning M3 (`docs/plans/M3.md`)
@@ -54,4 +54,6 @@ Accept **Option 2**. It adds what section 13 needs without changing any existing
 
 ## Decision
 
-Open.
+Accepted (Option 2), 2027-01-01, said to the agent in a session:
+
+> "yes" (answering "Do you accept ADR-0008 with Option 2, and shall I merge PR #70 and PR #71 and create the M3 issues?")

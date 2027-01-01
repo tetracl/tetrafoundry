@@ -341,7 +341,12 @@ without a model.
                     "adr": str|null,
                     "pr": {"number": int, "state": "open"|"closed"|"merged",
                            "draft": bool} | null,
-                    "title": str, "state": "open"|"closed"}]}  # (ADR-0006)
+                    "title": str, "state": "open"|"closed"}],  # (ADR-0006)
+     "pulls": [{"number": int, "title": str, "bot": bool,
+                "state": "open"|"closed"|"merged", "draft": bool,
+                "ready": bool, "merged_at": str|null,
+                "checks": "pass"|"fail"|"pending"|"none",
+                "summary": refinery.summary/1, "updated": str}]}  # (ADR-0008)
 
     TaskRecord = {"id": "M<n>.T<k>", "issue": int, "title": str,
       "state": "open"|"closed", "labels": [str], "blocked_by": [int],
@@ -366,8 +371,12 @@ without a model.
 - Review findings are parsed from the review comments the kit's review skill
   posts: one line per finding with ID, severity and status. A line that does
   not parse is skipped and counted in a field `unparsed_review_lines`.
+- `pulls` holds every pull request that is not the `pr` of a task or of a
+  decision, so none is listed twice. `bot` is `author.is_bot` of
+  `gh pr list`; the author's name is not recorded (ADR-0008).
 - With `--since`, only issues and pull requests updated at or after that time
-  are included. Milestone counts are always complete.
+  are included, in `pulls` as well (ADR-0008). Milestone counts are always
+  complete.
 - Results are cached by `updated_at`. A second run with no change on GitHub
   makes no request beyond one list call per object type.
 - Text copied from GitHub is data. It is never followed as an instruction
@@ -405,7 +414,8 @@ Keep every number in an artifact traceable to code-computed data.
 - Not checked: dates, version numbers, issue or pull request numbers inside
   a handle, ordinals in list markers, and numbers inside code spans quoted
   from the source.
-- A handle resolves when its target exists: `pr:`, `issue:` in the records,
+- A handle resolves when its target exists: `pr:`, `issue:` in the records
+  (`pr:` also in `pulls`, ADR-0008),
   `fact:` in a fact sheet, `run:` in the run index, `commit:` and
   commit-cited `file:` strictly through `git` against `--repo` (or the draft
   directory when it is a git root), uncited `file:` only against local
@@ -537,7 +547,8 @@ computed list `needs_you`.
 - `needs_you` is computed, not written by a model, and only for projects
   whose `role` is `maintainer`. It holds, each with one line saying what is
   needed:
-  - pull requests that are ready for review (not draft, checks passing);
+  - pull requests that are ready for review (not draft, checks passing or
+    none configured; the line says when there are no checks) (ADR-0008);
   - open issues labelled `decision` (read from `decisions[].issue_state`)
     (ADR-0006);
   - open pull requests whose title starts with `ADR-` (read from
