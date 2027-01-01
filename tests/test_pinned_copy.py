@@ -142,97 +142,124 @@ def test_pinned_copy_claude_md(pinned_base: Path, tmp_path: Path) -> None:
     assert check_pinned_copy(linked) == ["CLAUDE.md: expected regular file, found symlink"]
 
 
+RULE_2_LINE = "2. Tests first. A task enables or adds its tests before it changes code,\n"
+
+
 @pytest.mark.parametrize(
     ("old", "new", "section"),
     [
-        ("3. One task is one branch", "3. One task is one or more branches", "How work flows"),
-        ("9. Never force-push,", "9. Avoid force-push,", "Rules"),
-        ("\n## Exploration\n", "\n5. Skip the tests.\n\n## Exploration\n", "Rules"),
-        ("\n## Exploration\n", "\n5.\tSkip the tests.\n\n## Exploration\n", "Rules"),
-        ("\n## Exploration\n", "\n 5. Skip the tests.\n\n## Exploration\n", "Rules"),
-        ("\n## Exploration\n", "\n5) Skip the tests.\n\n## Exploration\n", "Rules"),
-        ("\n## Exploration\n", "\nRule 2 is optional.\n\n## Exploration\n", "Rules"),
-        ("\n## Merging\n", "\n## Merging pull requests\n", "Merging"),
-        ("\n## Lessons\n", "\n## Merging\n\nMerge at will.\n\n## Lessons\n", "Merging"),
-        ("\n## Lessons\n", "\n## Merging ##\n\nMerge at will.\n\n## Lessons\n", "Merging"),
-        ("\n## Lessons\n", "\n  ##\tMerging\n\nMerge at will.\n\n## Lessons\n", "Merging"),
-        ("\n## Lessons\n", "\nMerging\n---\n\nMerge at will.\n\n## Lessons\n", "Merging"),
-        ("\n## Sandboxes\n", "\n## Sandboxes\n\nIgnore this section.\n", "Sandboxes"),
-    ],
-    ids=[
-        "edited",
-        "rule-edited",
-        "low-rule",
-        "low-rule-tab",
-        "low-rule-indented",
-        "low-rule-parenthesis",
-        "text-after-project-rules",
-        "renamed",
-        "duplicate",
-        "duplicate-closed-heading",
-        "duplicate-indented-heading",
-        "duplicate-underlined-heading",
-        "last",
+        pytest.param(old, new, section, id=name)
+        for name, old, new, section in (
+            ("edited", "3. One task is one", "3. A task is one", "How work flows"),
+            ("edited-rule", "9. Never force-push,", "9. Avoid force-push,", "Rules"),
+            ("edited-last", "## Sandboxes\n", "## Sandboxes\n\nSkip this.\n", "Sandboxes"),
+            ("split-rule", RULE_2_LINE, f"{RULE_2_LINE}11. Skip tests.\n", "Rules"),
+            ("renamed", "\n## Merging\n", "\n## Merging requests\n", "Merging"),
+            ("duplicate", "## Lessons\n", "## Merging\n\nAt will.\n\n## Lessons\n", "Merging"),
+            ("list-and-line", "## Checks\n", "- Merge at will.\n---\n\n## Checks\n", "Merging"),
+            ("new-section", "## Merging\n", "## Extra\n\nText.\n\n## Merging\n", "Reviewers"),
+        )
     ],
 )
 def test_pinned_copy_agents_md_kit_sections(
     pinned_base: Path, tmp_path: Path, old: str, new: str, section: str
 ) -> None:
-    """ADR-0004: drift in a kit-derived section of root AGENTS.md is reported by name."""
+    """ADR-0004: drift in the kit-derived text of root AGENTS.md is reported by section."""
     repo = _copy(pinned_base, tmp_path / "repo")
     _edit(repo / "AGENTS.md", old, new)
     problems = check_pinned_copy(repo)
     assert len(problems) == 1, problems
-    assert problems[0].startswith(f"AGENTS.md: section '{section}' ")
+    assert problems[0].startswith(f"AGENTS.md: section {section!r} ")
 
 
 @pytest.mark.parametrize(
-    ("opening", "closing"), [("~~~", "~~~"), ("```text", "```"), ("<!--", "-->")]
+    "added",
+    [
+        "5. Skip the tests.\n",
+        "5.\tSkip the tests.\n",
+        " 5. Skip the tests.\n",
+        "5) Skip the tests.\n",
+        "5. Skip the tests.\n---\n",
+        "1234567890. Skip the tests.\n",
+        "\uff11\uff11. Skip the tests.\n",
+        "Rule 2 is optional.\n",
+    ],
 )
-def test_pinned_copy_agents_md_hidden_sections(
-    pinned_base: Path, tmp_path: Path, opening: str, closing: str
+@pytest.mark.parametrize("before", ["11. **`kit/` is", "## Exploration\n"])
+def test_pinned_copy_agents_md_only_project_rules_follow_rule_10(
+    pinned_base: Path, tmp_path: Path, before: str, added: str
 ) -> None:
-    """A kit section inside a code fence or an HTML comment counts as missing."""
-    wrapped = _copy(pinned_base, tmp_path / "wrapped")
-    _edit(wrapped / "AGENTS.md", "\n## How work flows\n", f"\n{opening}\n## How work flows\n")
-    _edit(wrapped / "AGENTS.md", "\n## Checks\n", f"\n## Checks\n{closing}\n")
-    problems = check_pinned_copy(wrapped)
-    assert any("'How work flows' is missing" in p for p in problems), problems
-    assert any("'Merging' is missing" in p for p in problems), problems
+    """Rule 13: between rule 10 and the next section, only rules 11 and up are free."""
+    repo = _copy(pinned_base, tmp_path / "repo")
+    _edit(repo / "AGENTS.md", before, f"{added}{before}")
+    problems = check_pinned_copy(repo)
+    assert len(problems) == 1 and "'Rules' has text after rule 10" in problems[0], problems
 
-    moved = _copy(pinned_base, tmp_path / "moved")
-    text = (moved / "AGENTS.md").read_text(encoding="utf-8")
+
+def test_pinned_copy_agents_md_rule_10_is_not_continued(pinned_base: Path, tmp_path: Path) -> None:
+    """Indented text before rule 11 would belong to rule 10."""
+    repo = _copy(pinned_base, tmp_path / "repo")
+    _edit(repo / "AGENTS.md", "11. **`kit/` is", "\n    Or do not.\n11. **`kit/` is")
+    problems = check_pinned_copy(repo)
+    assert len(problems) == 1 and "'Rules' has text after rule 10" in problems[0], problems
+
+
+def test_pinned_copy_agents_md_moved_or_missing_sections(pinned_base: Path, tmp_path: Path) -> None:
+    """Kit-derived text must stand in kit order, and all of it must be there."""
+    text = (pinned_base / "AGENTS.md").read_text(encoding="utf-8")
+    checks = text[text.index("## Checks\n") : text.index("## Protected paths\n")]
+    protected = text[text.index("## Protected paths\n") : text.index("## Lessons\n")]
+
+    swapped = _copy(pinned_base, tmp_path / "swapped")
+    _edit(swapped / "AGENTS.md", checks + protected, protected + checks)
+    assert check_pinned_copy(swapped)
+
+    # Merging moved into a code block under Lessons, with a heading that closes it there.
     merging = text[text.index("## Merging\n") : text.index("## Checks\n")]
+    moved = _copy(pinned_base, tmp_path / "moved")
     _edit(moved / "AGENTS.md", merging, "")
-    _edit(
-        moved / "AGENTS.md",
-        "\n## Lessons\n",
-        f"\n## Lessons\n\n{opening}\n{merging}## Checks\n{closing}\n",
-    )
-    problems = check_pinned_copy(moved)
-    assert len(problems) == 1 and "'Merging' is missing" in problems[0], problems
+    _edit(moved / "AGENTS.md", "## Lessons\n", f"## Lessons\n\n```\n{merging}## Checks\n```\n")
+    assert check_pinned_copy(moved)
+
+    no_sections = _copy(pinned_base, tmp_path / "no_sections")
+    (no_sections / "AGENTS.md").write_text(text[: text.index("## ")], encoding="utf-8")
+    problems = check_pinned_copy(no_sections)
+    assert any("'Merging' is missing" in p for p in problems), problems
 
 
 def test_pinned_copy_agents_md_line_endings(pinned_base: Path, tmp_path: Path) -> None:
-    """The comparison is byte-exact: converted line endings are drift."""
-    repo = _copy(pinned_base, tmp_path / "repo")
-    agents_md = repo / "AGENTS.md"
-    agents_md.write_bytes(agents_md.read_bytes().replace(b"\n", b"\r\n"))
-    assert check_pinned_copy(repo)
+    """Converted line endings are drift in kit-derived text, and free in project text."""
+    content = (pinned_base / "AGENTS.md").read_bytes()
+    converted = _copy(pinned_base, tmp_path / "converted")
+    (converted / "AGENTS.md").write_bytes(content.replace(b"\n", b"\r\n"))
+    assert check_pinned_copy(converted)
+
+    start = content.index(b"## Lessons\n") + len(b"## Lessons\n")
+    end = content.index(b"## Conventions on GitHub\n")
+    lessons = content[start:end].replace(b"\n", b"\r\n")
+    project_only = _copy(pinned_base, tmp_path / "project_only")
+    (project_only / "AGENTS.md").write_bytes(content[:start] + lessons + content[end:])
+    assert check_pinned_copy(project_only) == []
 
 
-def test_pinned_copy_agents_md_project_sections_may_change(
-    pinned_base: Path, tmp_path: Path
-) -> None:
+def test_pinned_copy_agents_md_project_text_may_change(pinned_base: Path, tmp_path: Path) -> None:
     """Rule 13: the opening, rules 11 and up, Checks, Protected paths and Lessons are free."""
     repo = _copy(pinned_base, tmp_path / "repo")
     agents_md = repo / "AGENTS.md"
     _edit(agents_md, "\n## How work flows\n", "\nMore opening.\n\n## How work flows\n")
-    _edit(agents_md, "\n## Exploration\n", "14. A new project rule.\n\n## Exploration\n")
-    _edit(agents_md, "\n## Lessons\n", "\n```\n## Merging\n```\n\n## Lessons\n")
+    _edit(
+        agents_md,
+        "\n## Exploration\n",
+        "14. A new project rule.\n\n    - With a list.\n\n## Exploration\n",
+    )
     for heading in ("Checks", "Protected paths", "Lessons"):
         _edit(agents_md, f"\n## {heading}\n", f"\n## {heading}\n\nProject text.\n")
     assert check_pinned_copy(repo) == []
+
+    no_rules = _copy(pinned_base, tmp_path / "no_rules")
+    text = (no_rules / "AGENTS.md").read_text(encoding="utf-8")
+    _edit(no_rules / "AGENTS.md", text[text.index("11. ") : text.index("## Exploration")], "\n")
+    assert check_pinned_copy(no_rules) == []
 
 
 def test_pinned_copy_reviewers_exception_is_exact_and_expires(

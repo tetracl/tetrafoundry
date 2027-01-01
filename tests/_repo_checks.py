@@ -11,8 +11,6 @@ import tarfile
 from collections import Counter
 from pathlib import Path
 
-from refinery.summary import iter_markdown_lines
-
 from tests._helpers import REPO_ROOT as REPO_ROOT
 from tests._helpers import run_git
 
@@ -23,14 +21,18 @@ EXPECTED_LICENSE_SHA256: dict[str, str] = {
     "LICENSE-KIT": "e35e3e08589d115ae3c373ecafcb6120fc2f4ee7f1b2936104af8c461ba74f18",
 }
 
-# Sections of AGENTS.md that belong to the project (root AGENTS.md rule 13). The opening and
-# the rules numbered 11 and up are project text too; every other section is kit-derived.
-_PROJECT_SECTIONS = frozenset({"Checks", "Protected paths", "Lessons"})
-_LAST_KIT_RULE = 10
-_RULE_RE = re.compile(r"(\d+)\. ")
-_RULE_INDENT = "    "
-_ATX_H2_RE = re.compile(r" {0,3}##(?:[ \t]+(?P<title>.*?))?(?:[ \t]+#+)?[ \t]*")
-_SETEXT_H2_UNDERLINE_RE = re.compile(r" {0,3}-+[ \t]*")
+# The parts of kit/AGENTS.md that each project writes itself (root AGENTS.md rule 13): the
+# opening, the rules numbered 11 and up, and the text under these three headings. Everything
+# between them is kit-derived.
+_PROJECT_HEADINGS = ("Checks", "Protected paths", "Lessons")
+_PROJECT_TEXT_RE = re.compile(
+    r"(?ms)(?:\A|^(?=11\. )|"
+    + "|".join(rf"(?<=^## {heading}\n)" for heading in _PROJECT_HEADINGS)
+    + r").*?(?=^## )"
+)
+_PROJECT_RULES_RE = re.compile(
+    r"(?:\r?\n)*(?:(?:1[1-9]|[2-9][0-9]|[1-9][0-9]{2,8})\. .*\n(?:(?: {4}.*|\r)?\n)*)*"
+)
 
 # Drift the maintainer approved ahead of a kit release: (tag, section) -> SHA-256 of the exact
 # section text. An entry stops applying once the root copy is pinned to a newer tag; remove it
@@ -317,79 +319,72 @@ def _walk_tree(root: Path, rel_prefix: str) -> tuple[dict[str, Path], dict[str, 
     return files, symlinks
 
 
-def _level2_sections(text: str) -> list[tuple[str, list[str]]]:
-    """Split Markdown at level-2 headings outside code fences and HTML comments."""
-    lines = text.split("\n")
-    shown = [not (in_fence or in_comment) for _, in_fence, in_comment in iter_markdown_lines(text)]
-    starts: list[tuple[int, str]] = []
-    for i, line in enumerate(lines):
-        if not shown[i]:
-            continue
-        if heading := _ATX_H2_RE.fullmatch(line):
-            starts.append((i, heading["title"] or ""))
-        elif (
-            line.strip()
-            and i + 1 < len(lines)
-            and shown[i + 1]
-            and _SETEXT_H2_UNDERLINE_RE.fullmatch(lines[i + 1])
+def _h2_sections(text: str) -> list[str]:
+    """Split text before every line that starts with '## '."""
+    return [section for section in re.split(r"(?m)^(?=## )", text) if section]
+
+
+def _with_approved_drift(kit: str, root: str, tag: str) -> str:
+    """Put each approved root section in place of the kit section it differs from."""
+    for (approved_tag, heading), sha256 in _APPROVED_SECTION_DRIFT.items():
+        start = f"## {heading}\n"
+        found = [section for section in _h2_sections(root) if section.startswith(start)]
+        if (
+            approved_tag == tag
+            and len(found) == 1
+            and hashlib.sha256(found[0].encode("utf-8")).hexdigest() == sha256
         ):
-            starts.append((i, line.strip()))
-    ends = [i for i, _ in starts[1:]] + [len(lines)]
-    return [(title, lines[i:end]) for (i, title), end in zip(starts, ends, strict=True)]
+            kit = "".join(found[0] if s.startswith(start) else s for s in _h2_sections(kit))
+    return kit
 
 
-def _without_project_rules(lines: list[str]) -> list[str]:
-    """Drop the rules numbered 11 and up, each with its indented or blank continuation lines.
+def _check_agents_md(root: str, kit: str, tag: str) -> list[str]:
+    """Verify that root AGENTS.md is the kit's text with only the project parts filled in.
 
-    Everything else is kept, so text in any other form still has to match the kit.
+    This compares text and does not interpret Markdown: what a project writes in its own
+    parts is not judged.
     """
-    kept: list[str] = []
-    in_project_rule = False
-    for line in lines:
-        if rule := _RULE_RE.match(line):
-            in_project_rule = int(rule[1]) > _LAST_KIT_RULE
-        elif line.strip() and not line.startswith(_RULE_INDENT):
-            in_project_rule = False
-        if not in_project_rule:
-            kept.append(line)
-    return kept
+    opening, *blocks = _PROJECT_TEXT_RE.split(_with_approved_drift(kit, root, tag))
+    if opening or len(blocks) != 2 + len(_PROJECT_HEADINGS):
+        return [f"Cannot find the project parts of kit/AGENTS.md at {tag}"]
 
-
-def _kit_derived_sections(agents_md: bytes) -> list[tuple[str, str]]:
-    """Return the kit-derived level-2 sections of AGENTS.md, as (heading, exact text)."""
-    return [
-        (
-            heading,
-            "".join(
-                f"{line}\n"
-                for line in (_without_project_rules(lines) if heading == "Rules" else lines)
-            ),
-        )
-        for heading, lines in _level2_sections(agents_md.decode("utf-8"))
-        if heading not in _PROJECT_SECTIONS
-    ]
-
-
-def _check_agents_md_sections(root_md: bytes, kit_md: bytes, tag: str) -> list[str]:
-    if b"\r" in root_md:
-        return ["AGENTS.md: contains carriage returns; the kit uses LF line endings"]
-    actual: dict[str, list[str]] = {}
-    for heading, text in _kit_derived_sections(root_md):
-        actual.setdefault(heading, []).append(text)
-
+    root_lines = root.split("\n")
     problems: list[str] = []
-    for heading, expected in _kit_derived_sections(kit_md):
-        label = f"AGENTS.md: section {heading!r}"
-        found = actual.get(heading, [])
-        if not found:
-            problems.append(f"{label} is missing (expected from kit/AGENTS.md at {tag})")
-        elif len(found) > 1:
-            problems.append(f"{label} occurs {len(found)} times")
-        elif found[0] != expected and (
-            hashlib.sha256(found[0].encode("utf-8")).hexdigest()
-            != _APPROVED_SECTION_DRIFT.get((tag, heading))
-        ):
-            problems.append(f"{label} differs from kit/AGENTS.md at {tag}")
+    for block in blocks:
+        sections = _h2_sections(block)
+        for section, following in zip(sections, [*sections[1:], ""], strict=True):
+            heading, next_heading = section.split("\n", 1)[0], following.split("\n", 1)[0]
+            label = f"AGENTS.md: section {heading.removeprefix('## ')!r}"
+            count = root_lines.count(heading)
+            if count != 1:
+                problems.append(
+                    f"{label} occurs {count} times"
+                    if count
+                    else f"{label} is missing (expected from kit/AGENTS.md at {tag})"
+                )
+                continue
+            if following and root_lines.count(next_heading) == 1:
+                section += f"{next_heading}\n"
+            if f"\n{section}" not in root:
+                problems.append(f"{label} differs from kit/AGENTS.md at {tag}")
+    if problems:
+        return problems
+
+    # Every section is there once. Check the order of the blocks and the text between them.
+    end = 0
+    for index, block in enumerate(blocks):
+        start = root.find(f"\n{block}", max(end - 1, 0)) + 1
+        if start == 0:
+            return [f"AGENTS.md: sections are not in the order of kit/AGENTS.md at {tag}"]
+        if index == 1 and not _PROJECT_RULES_RE.fullmatch(root, end, start):
+            problems.append(
+                "AGENTS.md: section 'Rules' has text after rule 10 that is not a rule "
+                "numbered 11 or higher"
+            )
+        end = start + len(block)
+    if end != len(root):
+        last = _h2_sections(blocks[-1])[-1].split("\n", 1)[0].removeprefix("## ")
+        problems.append(f"AGENTS.md: section {last!r} differs from kit/AGENTS.md at {tag}")
     return problems
 
 
@@ -439,11 +434,11 @@ def check_pinned_copy(repo_root: Path) -> list[str]:
             elif member.isfile() and (fh := archive.extractfile(member)) is not None:
                 exp_files[rel] = fh.read()
 
-    kit_agents_md = exp_files.pop("AGENTS.md", b"")
+    kit_agents_md = exp_files.pop("AGENTS.md", b"").decode("utf-8")
 
     problems: list[str] = []
-    if not _kit_derived_sections(kit_agents_md):
-        problems.append(f"No sections found in kit/AGENTS.md at tag {tag!r}")
+    if not kit_agents_md:
+        problems.append(f"No regular file kit/AGENTS.md at tag {tag!r}")
     if "CLAUDE.md" not in exp_files:
         problems.append(f"No regular file kit/CLAUDE.md at tag {tag!r}")
     if not any(r.startswith(".agents/") for r in exp_files):
@@ -498,8 +493,8 @@ def check_pinned_copy(repo_root: Path) -> list[str]:
     for rel in sorted(set(act_links) - set(exp_links) - set(exp_files)):
         problems.append(f"{rel}: unexpected extra symlink not present in {tag}")
 
-    root_agents_md = (repo_root / "AGENTS.md").read_bytes()
-    return problems + _check_agents_md_sections(root_agents_md, kit_agents_md, tag)
+    root_agents_md = (repo_root / "AGENTS.md").read_bytes().decode("utf-8")
+    return problems + _check_agents_md(root_agents_md, kit_agents_md, tag)
 
 
 def check_license_checksums(repo_root: Path) -> list[str]:
