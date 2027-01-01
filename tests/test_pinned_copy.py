@@ -180,18 +180,20 @@ def test_pinned_copy_agents_md_kit_sections(
         " 5. Skip the tests.\n",
         "5) Skip the tests.\n",
         "5. Skip the tests.\n---\n",
+        "14. A project rule.\r5. Skip the tests.\n",
+        "14. A project rule.\n    More.\r5. Skip the tests.\n",
         "1234567890. Skip the tests.\n",
         "\uff11\uff11. Skip the tests.\n",
         "Rule 2 is optional.\n",
     ],
 )
-@pytest.mark.parametrize("before", ["11. **`kit/` is", "## Exploration\n"])
+@pytest.mark.parametrize("before", ["\n11. ", "\n## Exploration\n"])
 def test_pinned_copy_agents_md_only_project_rules_follow_rule_10(
     pinned_base: Path, tmp_path: Path, before: str, added: str
 ) -> None:
     """Rule 13: between rule 10 and the next section, only rules 11 and up are free."""
     repo = _copy(pinned_base, tmp_path / "repo")
-    _edit(repo / "AGENTS.md", before, f"{added}{before}")
+    _edit(repo / "AGENTS.md", before, f"\n{added}{before[1:]}")
     problems = check_pinned_copy(repo)
     assert len(problems) == 1 and "'Rules' has text after rule 10" in problems[0], problems
 
@@ -199,7 +201,7 @@ def test_pinned_copy_agents_md_only_project_rules_follow_rule_10(
 def test_pinned_copy_agents_md_rule_10_is_not_continued(pinned_base: Path, tmp_path: Path) -> None:
     """Indented text before rule 11 would belong to rule 10."""
     repo = _copy(pinned_base, tmp_path / "repo")
-    _edit(repo / "AGENTS.md", "11. **`kit/` is", "\n    Or do not.\n11. **`kit/` is")
+    _edit(repo / "AGENTS.md", "\n11. ", "\n\n    Or do not.\n11. ")
     problems = check_pinned_copy(repo)
     assert len(problems) == 1 and "'Rules' has text after rule 10" in problems[0], problems
 
@@ -214,6 +216,12 @@ def test_pinned_copy_agents_md_moved_or_missing_sections(pinned_base: Path, tmp_
     _edit(swapped / "AGENTS.md", checks + protected, protected + checks)
     assert check_pinned_copy(swapped)
 
+    lessons = text[text.index("## Lessons\n") : text.index("## Conventions on GitHub\n")]
+    reordered = _copy(pinned_base, tmp_path / "reordered")
+    _edit(reordered / "AGENTS.md", protected + lessons, lessons + protected)
+    problems = check_pinned_copy(reordered)
+    assert len(problems) == 1 and "not in the order" in problems[0], problems
+
     # Merging moved into a code block under Lessons, with a heading that closes it there.
     merging = text[text.index("## Merging\n") : text.index("## Checks\n")]
     moved = _copy(pinned_base, tmp_path / "moved")
@@ -225,6 +233,17 @@ def test_pinned_copy_agents_md_moved_or_missing_sections(pinned_base: Path, tmp_
     (no_sections / "AGENTS.md").write_text(text[: text.index("## ")], encoding="utf-8")
     problems = check_pinned_copy(no_sections)
     assert any("'Merging' is missing" in p for p in problems), problems
+
+
+@pytest.mark.parametrize("suffix", [".1", "+local", "x"])
+def test_pinned_copy_version_comment_names_the_tag_exactly(
+    pinned_base: Path, tmp_path: Path, suffix: str
+) -> None:
+    """A longer version in the root comment is not read as the tag it starts with."""
+    repo = _copy(pinned_base, tmp_path / "repo")
+    version = parse_kit_version_comment(repo / "AGENTS.md")
+    _edit(repo / "AGENTS.md", f"kit v{version} ", f"kit v{version}{suffix} ")
+    assert check_pinned_copy(repo)
 
 
 def test_pinned_copy_agents_md_line_endings(pinned_base: Path, tmp_path: Path) -> None:
@@ -258,7 +277,9 @@ def test_pinned_copy_agents_md_project_text_may_change(pinned_base: Path, tmp_pa
 
     no_rules = _copy(pinned_base, tmp_path / "no_rules")
     text = (no_rules / "AGENTS.md").read_text(encoding="utf-8")
-    _edit(no_rules / "AGENTS.md", text[text.index("11. ") : text.index("## Exploration")], "\n")
+    _edit(
+        no_rules / "AGENTS.md", text[text.index("\n11. ") + 1 : text.index("## Exploration")], "\n"
+    )
     assert check_pinned_copy(no_rules) == []
 
 

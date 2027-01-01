@@ -31,7 +31,8 @@ _PROJECT_TEXT_RE = re.compile(
     + r").*?(?=^## )"
 )
 _PROJECT_RULES_RE = re.compile(
-    r"(?:\r?\n)*(?:(?:1[1-9]|[2-9][0-9]|[1-9][0-9]{2,8})\. .*\n(?:(?: {4}.*|\r)?\n)*)*"
+    r"(?:\r?\n)*"
+    r"(?:(?:1[1-9]|[2-9][0-9]|[1-9][0-9]{2,8})\. [^\r\n]*\r?\n(?:(?: {4}[^\r\n]*)?\r?\n)*)*"
 )
 
 # Drift the maintainer approved ahead of a kit release: (tag, section) -> SHA-256 of the exact
@@ -395,8 +396,11 @@ def check_pinned_copy(repo_root: Path) -> list[str]:
     """
     try:
         tag = f"v{parse_kit_version_comment(repo_root / 'AGENTS.md')}"
+        root_agents_md = (repo_root / "AGENTS.md").read_bytes().decode("utf-8")
     except (OSError, ValueError) as exc:
         return [f"Cannot read pinned kit version from AGENTS.md: {exc}"]
+    if not re.search(rf"<!--\s*tetrafoundry\s+kit\s+{re.escape(tag)}(?=\s|-->)", root_agents_md):
+        return [f"The version comment in AGENTS.md does not name exactly {tag!r}"]
 
     if (
         run_git(
@@ -493,7 +497,6 @@ def check_pinned_copy(repo_root: Path) -> list[str]:
     for rel in sorted(set(act_links) - set(exp_links) - set(exp_files)):
         problems.append(f"{rel}: unexpected extra symlink not present in {tag}")
 
-    root_agents_md = (repo_root / "AGENTS.md").read_bytes().decode("utf-8")
     return problems + _check_agents_md(root_agents_md, kit_agents_md, tag)
 
 
