@@ -55,7 +55,7 @@ Acceptance:
 - On the quiet fixture (no change, empty `needs_you`), the digest job writes no note.
 - A pull request without a K1 summary appears with the text "No summary (pull request predates kit 0.2.0)".
 - With recorded model outputs, the digest job writes a note whose sections appear in the order of design section 13 and whose claims all pass `check-claims`.
-- The plugin loads through Hermes plugin discovery in a temporary `HERMES_HOME` and registers its tools and the commands `/explain`, `/feedback`, `/refine` and `/apply-proposals`.
+- The plugin loads through Hermes plugin discovery in a temporary `HERMES_HOME` and registers its tools and the commands `/explain`, `/feedback`, `/refine-note` and `/apply-proposals`.
 - The golden set holds at least 10 pull requests with ideal digest entries whose field `approved` is `true`.
 Out of scope: delivery outside Obsidian; the atlas (M4); learning (M6).
 Runs: one digest over one registered kit project, in the maintainer's deployment, once, at the gate, for the maintainer's review against the golden set

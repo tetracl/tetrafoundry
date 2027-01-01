@@ -830,7 +830,7 @@ everything deterministic.
   - structured scoring for section 12 through the host's structured model
     call;
   - slash commands `/explain <file|symbol|pr|run>`, `/feedback <text>`,
-    `/refine <note>`, `/apply-proposals`;
+    `/refine-note <note>` (ADR-0010), `/apply-proposals`;
   - no hooks.
 - **Golden set** in `extensions/refinery/tests/golden/`: inputs and ideal
   outputs for at least 10 pull requests, 3 analyses and 1 module. It is used
