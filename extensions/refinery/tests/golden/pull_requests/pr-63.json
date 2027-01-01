@@ -2,8 +2,8 @@
   "project": "tetrafoundry",
   "input": {
     "number": 63,
-    "title": "ADR-0007: Plan optional project orchestration alongside Refinery",
     "state": "merged",
+    "draft": false,
     "summary": {
       "schema": "refinery.summary/1",
       "sections": {
@@ -13,11 +13,12 @@
         "issues": "Worker compatibility and capacity reporting need pilot validation. M14 requires a separate adopted kit change. No agent permissions or CI settings change here."
       },
       "problems": []
-    }
+    },
+    "title": "ADR-0007: Plan optional project orchestration alongside Refinery"
   },
   "ideal": {
-    "eli5": "There is now a plan for a part that coordinates the agents working on a project. It stays separate from Refinery, and it only reads at first; starting agents comes after trials.",
-    "why": "Nothing changes yet, and agents get no new permissions. Trials still have to show which agents it can work with.",
+    "eli5": "A way to coordinate the agents working on a project is now planned next to Refinery, and separate from it. It will only read at first; starting agents comes after trials.",
+    "why": "Coordinating agents is now part of the plans, but nothing changes yet and agents get no new permissions.",
     "routing": "appendix"
   },
   "approved": false

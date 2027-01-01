@@ -3,7 +3,12 @@
   "input": {
     "number": 68,
     "title": "Use the kit's wording in the lesson on closing rex tabs",
+    "bot": false,
     "state": "merged",
+    "draft": false,
+    "ready": false,
+    "merged_at": "2027-01-01T11:48:52Z",
+    "checks": "none",
     "summary": {
       "schema": "refinery.summary/1",
       "sections": {
@@ -13,11 +18,12 @@
         "issues": "The line no longer names the `rex` commands for closing a pane. The `rex` skill, which agents must read first, describes them."
       },
       "problems": []
-    }
+    },
+    "updated": "2027-01-01T11:48:58Z"
   },
   "ideal": {
-    "eli5": "A rule for agents in this repository now uses the same words as the kit. It also says when it can be removed.",
-    "why": "Only the wording changed, so nobody has to do anything.",
+    "eli5": "The rule on closing rex tabs in this repository now uses the same words as the kit. It also says when it can be removed.",
+    "why": "Only the wording of a rule for agents changed, so nobody has to do anything.",
     "routing": "dropped"
   },
   "approved": false

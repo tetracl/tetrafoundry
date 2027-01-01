@@ -2,22 +2,26 @@
   "project": "tetrafoundry",
   "input": {
     "number": 48,
-    "title": "M2.T3: add updated_at cache for GitHub collector",
     "state": "merged",
+    "draft": false,
+    "ready": false,
+    "merged_at": "2026-12-17T17:45:48Z",
+    "checks": "none",
     "summary": {
-      "problems": [],
       "schema": "refinery.summary/1",
       "sections": {
         "achieved": "Added persistent per-project `updated_at` caching (`refinery.github_cache/1`, keyed also by `refinery_version`) to `refinery.collect` under `REFINERY_CACHE_DIR` (default `${XDG_CACHE_HOME:-~/.cache}/tetrafoundry-refinery/github/<project>.json`), refusing paths inside `REFINERY_VAULT` (exit 2). Moved `statusCheckRollup` to `gh pr list` so `checks` stays current without extra calls. Enabled A4 (`test_m2_collect_github_cache_requests`) and added cache unit tests. Full check passed: 143 passed, 2 deselected; ruff lint and format passed.",
         "approach": "Cached only minimal extracted fields (blocker entries with `same_repo` flag, `stop_notes`, parsed summaries, reviews, unparsed count, deviations) keyed by item number, `refinery_version`, and UTC ISO-8601 `updated_at`, avoiding raw `gh` bodies, authors, and URLs on disk. Pruned deleted/changed items while keeping unchanged older entries across `--since` runs. Corrupt, deeply nested, mismatched, or symlink/loop cache files fall back to full fetches and heal via atomic temp-file + `os.replace`. Same-repo blockers refresh from `gh issue list`.",
-        "issues": "Cross-repo blockers (and synthetic blocker nodes lacking `url`/`repository`, though live `gh` returns `url`) keep their cached state until the blocked task's `updatedAt` changes. Any GitHub mutation on a task, PR, or closed exploration that does not bump its `updatedAt` will not refresh until `updatedAt` changes or the cache is cleared. Unwritable cache directories emit a stderr warning and continue uncached.",
-        "tried": "Caching raw `gh issue view`/`gh pr view` payloads including `statusCheckRollup` in round 1: dropped after review because CI transitions without a PR `updatedAt` bump left `checks` stale and raw payloads stored comment URLs, authors, and full comment bodies."
-      }
-    }
+        "tried": "Caching raw `gh issue view`/`gh pr view` payloads including `statusCheckRollup` in round 1: dropped after review because CI transitions without a PR `updatedAt` bump left `checks` stale and raw payloads stored comment URLs, authors, and full comment bodies.",
+        "issues": "Cross-repo blockers (and synthetic blocker nodes lacking `url`/`repository`, though live `gh` returns `url`) keep their cached state until the blocked task's `updatedAt` changes. Any GitHub mutation on a task, PR, or closed exploration that does not bump its `updatedAt` will not refresh until `updatedAt` changes or the cache is cleared. Unwritable cache directories emit a stderr warning and continue uncached."
+      },
+      "problems": []
+    },
+    "title": "M2.T3: add updated_at cache for GitHub collector"
   },
   "ideal": {
-    "eli5": "Refinery now remembers what it has read from GitHub and asks for details again only when an item has changed. It keeps short extracts on disk, not the full texts, and never inside the vault.",
-    "why": "Collecting a project again asks GitHub for little. A blocker that closes in another repository can show up late.",
+    "eli5": "Refinery now keeps short extracts of what it has read from GitHub, and normally reuses them while an item is unchanged. They are stored outside the vault.",
+    "why": "Refinery asks GitHub for less when it collects a project again, but a blocker that closes in another repository can show up late.",
     "routing": "appendix"
   },
   "approved": false

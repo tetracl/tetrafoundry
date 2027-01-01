@@ -3,7 +3,12 @@
   "input": {
     "number": 67,
     "title": "#66: Kit: close rex reviewer and helper tabs after use",
+    "bot": false,
     "state": "merged",
+    "draft": false,
+    "ready": false,
+    "merged_at": "2027-01-01T11:47:53Z",
+    "checks": "none",
     "summary": {
       "schema": "refinery.summary/1",
       "sections": {
@@ -13,11 +18,12 @@
         "issues": "- Projects get the rule only when they merge the section by hand after the next release.\n- This repository keeps its own line under Lessons until the root kit update."
       },
       "problems": []
-    }
+    },
+    "updated": "2027-01-01T11:47:59Z"
   },
   "ideal": {
-    "eli5": "The kit now tells agents to close every terminal tab they opened for a helper or reviewer, once its result is saved. They may close only what they opened themselves.",
-    "why": "Projects do not get this rule automatically. They have to merge the section by hand after the next kit release.",
+    "eli5": "The kit now tells agents to close the tabs and panes they opened in the terminal program rex for a helper or reviewer, once it has finished and its result is saved. They may close only what they opened themselves.",
+    "why": "If your project copies the kit, merge the new rule on closing rex tabs by hand after the next release.",
     "routing": "main"
   },
   "approved": false

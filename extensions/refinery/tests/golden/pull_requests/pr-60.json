@@ -3,7 +3,12 @@
   "input": {
     "number": 60,
     "title": "M2 follow-ups (#54, #55): fix claims/distill bugs and harden collector/vault",
+    "bot": false,
     "state": "merged",
+    "draft": false,
+    "ready": false,
+    "merged_at": "2026-12-18T00:02:02Z",
+    "checks": "none",
     "summary": {
       "schema": "refinery.summary/1",
       "sections": {
@@ -13,11 +18,12 @@
         "issues": "- `test_distill_hostname_invariance_and_handle_cache` spies on `EvidenceContext.resolve_handle` (`GA13`); acceptance tests A1–A12 are untouched.\n- `load_feedback_items()` keeps `vault=None` optional for compatibility with existing M2.T5 tests and pre-`GR14` entries; M6 harvest callers should pass `vault=`."
       },
       "problems": []
-    }
+    },
+    "updated": "2026-12-18T00:02:19Z"
   },
   "ideal": {
-    "eli5": "Faults found in the review of the last milestone are fixed. They were in the checking of numbers, the sorting of points, the reading of GitHub and the writing of notes.",
-    "why": "Every note depends on these parts. The work repairs them and adds no new command.",
+    "eli5": "Faults in the checking of numbers and the sorting of points are fixed. Reading from GitHub and storing feedback on notes are now safer.",
+    "why": "Numbers in a draft are now checked with exact arithmetic, even when they are extremely big or small.",
     "routing": "appendix"
   },
   "approved": false

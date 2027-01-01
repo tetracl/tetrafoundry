@@ -37,15 +37,19 @@ def test_golden_pull_requests_are_well_formed() -> None:
         assert isinstance(entry["approved"], bool), path.name
 
         source = entry["input"]
-        assert set(source) == {"number", "title", "state", "summary"}, path.name
         assert path.name == f"pr-{source['number']}.json"
+        assert source["title"].strip() and source["state"] == "merged", path.name
         assert is_valid_summary(source["summary"]), path.name
+        assert source["summary"]["problems"] == [], path.name
+        assert all(source["summary"]["sections"].values()), path.name
 
         ideal = entry["ideal"]
         assert set(ideal) == {"eli5", "why", "routing"}, path.name
         assert ideal["routing"] in {"main", "appendix", "dropped"}, path.name
-        for text in (ideal["eli5"], ideal["why"]):
-            # Design 3.9: one to three sentences.
-            assert 1 <= len(re.findall(r"[.!?](?=\s|$)", text)) <= 3, path.name
+        # Design 3.9 and 12: an ELI5 has one to three sentences, a point has one.
+        for text, most in ((ideal["eli5"], 3), (ideal["why"], 1)):
+            assert 1 <= len(re.findall(r"[.!?](?=\s|$)", text)) <= most, path.name
+            # Markdown could hide a claim from the check below, and a digest removes it.
+            assert not re.search(r"[`*_<>\[\]#|~]", text), path.name
             # A digest would mark these, because nothing in it supports them.
             assert check_claims(text, [])["claims"] == [], path.name
