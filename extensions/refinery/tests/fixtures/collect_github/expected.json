@@ -76,8 +76,30 @@
     }
   ],
   "decisions": [
-    {"issue": 5, "adr": "ADR-0001", "title": "ADR-0001: pivot tolerance default", "state": "open"},
-    {"issue": 6, "adr": null, "title": "Decision: fixture naming", "state": "closed"},
-    {"issue": null, "adr": "ADR-0002", "title": "ADR-0002: record schema version", "state": "closed"}
+    {"issue": 5, "issue_state": "open", "adr": "ADR-0001", "pr": {"number": 12, "state": "open", "draft": false}, "title": "ADR-0001: pivot tolerance default", "state": "open"},
+    {"issue": 6, "issue_state": "closed", "adr": null, "pr": null, "title": "Decision: fixture naming", "state": "closed"},
+    {"issue": null, "issue_state": null, "adr": "ADR-0002", "pr": {"number": 13, "state": "merged", "draft": false}, "title": "ADR-0002: record schema version", "state": "closed"}
+  ],
+  "pulls": [
+    {
+      "number": 14, "title": "Bump sample-lib", "bot": true, "state": "merged", "draft": false, "ready": false,
+      "merged_at": "2026-12-08T16:00:00Z", "checks": "pass",
+      "summary": {
+        "schema": "refinery.summary/1",
+        "sections": {"achieved": null, "approach": null, "tried": null, "issues": null},
+        "problems": [{"section": "achieved", "kind": "missing"}, {"section": "approach", "kind": "missing"}, {"section": "tried", "kind": "missing"}, {"section": "issues", "kind": "missing"}]
+      },
+      "updated": "2026-12-08T16:00:00Z"
+    },
+    {
+      "number": 15, "title": "Document the solver options", "bot": false, "state": "open", "draft": false, "ready": true,
+      "merged_at": null, "checks": "none",
+      "summary": {
+        "schema": "refinery.summary/1",
+        "sections": {"achieved": "Documented all options.", "approach": "One table.", "tried": "None.", "issues": "None."},
+        "problems": []
+      },
+      "updated": "2026-12-09T12:00:00Z"
+    }
   ]
 }

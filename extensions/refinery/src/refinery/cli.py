@@ -20,11 +20,13 @@ from refinery.claims import (
     safe_os_error,
 )
 from refinery.collect import CollectorError, CollectorInputError, collect_github
+from refinery.digest import build_digest_data
 from refinery.distill import (
     DistillInputError,
     distill_candidates,
     load_candidates,
 )
+from refinery.jobs import load_jobs
 from refinery.registry import RegistryError, load_projects
 from refinery.summary import parse_summary
 from refinery.vault import (
@@ -76,6 +78,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_dist.add_argument("candidates", help="Path to a refinery.candidates/1 JSON file.")
     p_dist.add_argument("--facts", action="extend", nargs="+", required=True, help="Fact files.")
     p_dist.add_argument("--records", default=None, help="Optional refinery.records/1 file.")
+    for cmd in (p_claims, p_dist):
+        cmd.add_argument(
+            "--repo",
+            default=None,
+            help="Git repository for commit: and commit-cited file: handles.",
+        )
+
+    p_jobs = subparsers.add_parser("jobs", help="List the scheduled jobs of a machine.")
+    p_jobs.add_argument("--machine", default=None, help="Machine name from Deployment.md.")
+
+    p_dig = subparsers.add_parser("digest", help="Prepare the digest.")
+    p_dd = p_dig.add_subparsers(dest="digest_command", required=True).add_parser(
+        "data", help="Collect the data for one digest run."
+    )
+    p_dd.add_argument(
+        "--since", default=None, help="UTC ISO-8601 time; default: the last digest note."
+    )
     return parser
 
 
@@ -94,6 +113,19 @@ def _resolve_vault() -> Path:
     if not raw:
         raise RegistryError("REFINERY_VAULT is not set")
     return Path(os.path.expanduser(raw))
+
+
+def _env_dir(name: str) -> Path | None:
+    raw = os.environ.get(name, "").strip()
+    return Path(os.path.expanduser(raw)) if raw else None
+
+
+def _repo_dir(args: argparse.Namespace) -> Path | None:
+    if args.repo is None:
+        return None
+    if not args.repo.strip():
+        raise ClaimsInputError("--repo: expected a directory")
+    return Path(os.path.expanduser(args.repo))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -118,9 +150,29 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         print(json.dumps(result, indent=2, ensure_ascii=True))
         return 0
+    if args.command == "jobs":
+        try:
+            result = load_jobs(_resolve_vault(), machine=args.machine)
+        except RegistryError as exc:
+            print(f"tf-refinery jobs: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(result, indent=2, ensure_ascii=True))
+        return 0
+    if args.command == "digest" and args.digest_command == "data":
+        try:
+            result = build_digest_data(
+                _resolve_vault(), since=args.since, cache_dir=_env_dir("REFINERY_CACHE_DIR")
+            )
+        except (RegistryError, CollectorInputError) as exc:
+            print(f"tf-refinery digest data: {exc}", file=sys.stderr)
+            return 2
+        except CollectorError as exc:
+            print(f"tf-refinery digest data: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(result, indent=2, ensure_ascii=True))
+        return 0
     if args.command == "collect" and args.collect_command == "github":
-        raw_cache = os.environ.get("REFINERY_CACHE_DIR", "").strip()
-        cache_dir = Path(os.path.expanduser(raw_cache)) if raw_cache else None
+        cache_dir = _env_dir("REFINERY_CACHE_DIR")
         try:
             vault = _resolve_vault()
             result = collect_github(vault, args.project, since=args.since, cache_dir=cache_dir)
@@ -154,6 +206,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 base_dir=draft_path.resolve().parent,
                 runs=None,
                 fact_dirs=fact_pairs,
+                repo_dir=_repo_dir(args),
             )
             result = check_claims(
                 draft_text,
@@ -178,8 +231,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(result, indent=2, ensure_ascii=True))
         return 0 if all(c["resolved"] for c in result["claims"]) else 1
     if args.command == "note" and args.note_command == "write":
-        raw_state = os.environ.get("REFINERY_STATE_DIR", "").strip()
-        state_dir = Path(os.path.expanduser(raw_state)) if raw_state else None
+        state_dir = _env_dir("REFINERY_STATE_DIR")
         try:
             vault = _resolve_vault()
             content_text = Path(args.content).read_text(encoding="utf-8-sig")
@@ -200,8 +252,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(result, indent=2, ensure_ascii=True))
         return 0
     if args.command == "note" and args.note_command == "attach":
-        raw_state = os.environ.get("REFINERY_STATE_DIR", "").strip()
-        state_dir = Path(os.path.expanduser(raw_state)) if raw_state else None
+        state_dir = _env_dir("REFINERY_STATE_DIR")
         try:
             vault = _resolve_vault()
             result = attach_svg(vault, args.path, Path(args.svg), state_dir=state_dir)
@@ -229,6 +280,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 base_dir=candidates_path.resolve().parent,
                 runs=None,
                 fact_dirs=fact_pairs,
+                repo_dir=_repo_dir(args),
             )
             result = distill_candidates(
                 candidates_doc,

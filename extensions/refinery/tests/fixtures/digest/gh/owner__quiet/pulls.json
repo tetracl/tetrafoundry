@@ -1,0 +1,3 @@
+[
+  {"number": 32, "title": "First release", "state": "MERGED", "isDraft": false, "mergedAt": "2026-12-01T10:00:00Z", "updatedAt": "2026-12-01T10:00:00Z", "closingIssuesReferences": [], "statusCheckRollup": [], "body": "## What was achieved\nReleased the first version.\n## Approach and why\nKept it small.\n## Tried and dropped\nNone.\n## Known issues and risks\nNone.\n\n*Posted by an agent session.*", "author": {"login": "example-user", "is_bot": false}}
+]

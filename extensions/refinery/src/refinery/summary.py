@@ -255,3 +255,28 @@ def parse_summary(text: str) -> dict[str, Any]:
         "sections": sections,
         "problems": problems,
     }
+
+
+_SUMMARY_SECTIONS = frozenset({"achieved", "approach", "tried", "issues"})
+
+
+def is_valid_summary(obj: Any) -> bool:
+    """Return ``True`` for a well-formed ``refinery.summary/1`` object."""
+    if not isinstance(obj, dict) or obj.get("schema") != "refinery.summary/1":
+        return False
+    sec, probs = obj.get("sections"), obj.get("problems")
+    return (
+        isinstance(sec, dict)
+        and set(sec) == _SUMMARY_SECTIONS
+        and all(v is None or isinstance(v, str) for v in sec.values())
+        and isinstance(probs, list)
+        and all(
+            isinstance(p, dict)
+            and set(p) == {"section", "kind"}
+            and isinstance(p["section"], str)
+            and p["section"] in _SUMMARY_SECTIONS
+            and isinstance(p["kind"], str)
+            and p["kind"] in {"missing", "empty", "too_long"}
+            for p in probs
+        )
+    )

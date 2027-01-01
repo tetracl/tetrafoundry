@@ -13,22 +13,27 @@ import stat
 import subprocess
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from refinery import __version__
 from refinery.registry import find_project
-from refinery.summary import AGENT_SESSION_FOOTER, iter_markdown_lines, parse_summary
+from refinery.summary import (
+    AGENT_SESSION_FOOTER,
+    is_valid_summary,
+    iter_markdown_lines,
+    parse_summary,
+)
 
 SCHEMA = "refinery.records/1"
-CACHE_SCHEMA = "refinery.github_cache/2"
+CACHE_SCHEMA = "refinery.github_cache/3"
 _GH_LIST_LIMIT = 1000
 _ISSUE_URL_REPO_RE = re.compile(
     r"^https?://[^/]+/([^/]+/[^/]+)/issues/\d+(?:$|[?#])", re.IGNORECASE
 )
 _UTC_Z_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
-_SUMMARY_SECTIONS = frozenset({"achieved", "approach", "tried", "issues"})
 _FINDING_STATUSES = frozenset({"confirmed", "withdrawn", "fixed"})
 
 _KIT_VERSION_RE = re.compile(
@@ -36,7 +41,8 @@ _KIT_VERSION_RE = re.compile(
 )
 _MILESTONE_TITLE_RE = re.compile(r"^M(?P<num>\d+):\s*.+$")
 _TASK_TITLE_RE = re.compile(r"^(?P<id>M(?P<m>\d+)\.T(?P<t>\d+)):")
-_ADR_TITLE_RE = re.compile(r"^(?P<adr>ADR-\d+)\b")
+# A proposal can have no number yet; then only the prefix ``ADR-`` is there.
+_ADR_TITLE_RE = re.compile(r"^(?:(?P<adr>ADR-\d+)\b|ADR-)")
 _ROUND_HEADER_RE = re.compile(
     r"^ {0,3}(?:"
     r"#{1,6}[ \t]+.*\bround[ \t]+(?P<r1>\d+)\b"
@@ -86,16 +92,17 @@ def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _parse_ts(raw: Any, *, field: str, exc_cls: type[Exception] = CollectorError) -> datetime:
+def parse_utc(raw: Any, *, field: str, exc_cls: type[Exception] = CollectorError) -> datetime:
     if not isinstance(raw, str) or not _ISO_UTC_RE.fullmatch(raw.strip()):
         raise exc_cls(f"invalid ISO-8601 UTC timestamp for {field}: {raw!r}")
     try:
         return datetime.fromisoformat(raw.strip().replace("Z", "+00:00")).astimezone(UTC)
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         raise exc_cls(f"invalid ISO-8601 UTC timestamp for {field}: {raw!r}") from exc
 
 
-def _fmt_utc(dt: datetime) -> str:
+def format_utc(dt: datetime) -> str:
+    """Return ``dt`` in UTC; fractions of a second are left out."""
     return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -346,6 +353,16 @@ def _extract_blocker_entries(raw_blocked: Any, *, repo: str) -> list[dict[str, A
     return entries
 
 
+def _blockers_complete(raw_blocked: Any) -> bool:
+    """Return ``False`` when GitHub counts more blockers than it lists in a readable form."""
+    if not isinstance(raw_blocked, dict):
+        return True
+    nodes = raw_blocked.get("nodes")
+    readable = [n for n in nodes or [] if isinstance(n, dict) and _is_int(n.get("number"))]
+    total = raw_blocked.get("totalCount")
+    return len(readable) >= max(len(nodes or []), total if _is_int(total) else 0)
+
+
 def _resolve_blocked_by(
     entries: list[dict[str, Any]], *, issue_states: dict[int, str]
 ) -> list[int]:
@@ -383,7 +400,7 @@ def _extract_stop_notes(raw_comments: Any) -> list[dict[str, Any]]:
         notes.append(
             {
                 "comment": cid,
-                "created": _fmt_utc(_parse_ts(c.get("createdAt"), field="comment.createdAt")),
+                "created": format_utc(parse_utc(c.get("createdAt"), field="comment.createdAt")),
             }
         )
     return sorted(notes, key=lambda n: (n["created"], n["comment"]))
@@ -429,6 +446,61 @@ def _pr_state(pr: dict[str, Any]) -> str:
         if raw == "merged" or pr.get("mergedAt")
         else ("closed" if raw == "closed" else "open")
     )
+
+
+def _merged_at(pr: dict[str, Any]) -> str | None:
+    raw = pr.get("mergedAt")
+    return format_utc(parse_utc(raw, field=f"pr #{pr['number']}.mergedAt")) if raw else None
+
+
+def _pr_status(pr: dict[str, Any]) -> dict[str, Any]:
+    """Return the status fields that task pull requests and ``pulls`` entries share."""
+    state, draft = _pr_state(pr), bool(pr.get("isDraft", False))
+    return {
+        "state": state,
+        "draft": draft,
+        "ready": state == "open" and not draft,
+        "merged_at": _merged_at(pr),
+        "checks": _normalize_checks(pr.get("statusCheckRollup")),
+    }
+
+
+def _pull_record(pr: dict[str, Any]) -> dict[str, Any]:
+    author, body = pr.get("author"), pr.get("body")
+    return {
+        "number": pr["number"],
+        "title": str(pr.get("title") or "").strip(),
+        "bot": isinstance(author, dict) and author.get("is_bot") is True,
+        **_pr_status(pr),
+        "summary": parse_summary(body if isinstance(body, str) else ""),
+        "updated": format_utc(pr["updated_dt"]),
+    }
+
+
+def _decision_record(
+    issue: dict[str, Any] | None, adr: tuple[str | None, dict[str, Any]] | None
+) -> tuple[dict[str, Any], datetime]:
+    """Merge a ``decision`` issue and its ADR pull request; also return the later update time."""
+    adr_id, pr = adr if adr is not None else (None, None)
+    issue_state = issue["state"] if issue is not None else None
+    pr_state = _pr_state(pr) if pr is not None else None
+    source = pr if pr is not None else issue
+    assert source is not None
+    record = {
+        "issue": issue["number"] if issue is not None else None,
+        "issue_state": issue_state,
+        "adr": adr_id,
+        "pr": {
+            "number": pr["number"],
+            "state": pr_state,
+            "draft": bool(pr.get("isDraft", False)),
+        }
+        if pr is not None
+        else None,
+        "title": str(source.get("title") or "").strip(),
+        "state": "open" if "open" in (issue_state, pr_state) else "closed",
+    }
+    return record, max(item["updated_dt"] for item in (issue, pr) if item is not None)
 
 
 def _pr_rank(pr: dict[str, Any]) -> tuple[int, int]:
@@ -553,27 +625,6 @@ def _valid_iso_utc(raw: Any) -> bool:
     return True
 
 
-def _valid_summary(obj: Any) -> bool:
-    if not isinstance(obj, dict) or obj.get("schema") != "refinery.summary/1":
-        return False
-    sec, probs = obj.get("sections"), obj.get("problems")
-    return (
-        isinstance(sec, dict)
-        and set(sec) == _SUMMARY_SECTIONS
-        and all(v is None or isinstance(v, str) for v in sec.values())
-        and isinstance(probs, list)
-        and all(
-            isinstance(p, dict)
-            and set(p) == {"section", "kind"}
-            and isinstance(p["section"], str)
-            and p["section"] in _SUMMARY_SECTIONS
-            and isinstance(p["kind"], str)
-            and p["kind"] in {"missing", "empty", "too_long"}
-            for p in probs
-        )
-    )
-
-
 def _valid_issue_cache_entry(e: Any) -> bool:
     if not (
         isinstance(e, dict)
@@ -585,18 +636,9 @@ def _valid_issue_cache_entry(e: Any) -> bool:
         return False
     if "task" in e:
         t = e["task"]
-        if not (isinstance(t, dict) and set(t) == {"blocked_by", "stop_notes"}):
+        if not (isinstance(t, dict) and set(t) == {"stop_notes"}):
             return False
-        bs, ns = t["blocked_by"], t["stop_notes"]
-        ok_b = isinstance(bs, list) and all(
-            isinstance(b, dict)
-            and set(b) == {"number", "state", "same_repo"}
-            and _is_int(b["number"])
-            and isinstance(b["state"], str)
-            and b["state"] in {"open", "closed"}
-            and isinstance(b["same_repo"], bool)
-            for b in bs
-        )
+        ns = t["stop_notes"]
         ok_n = isinstance(ns, list) and all(
             isinstance(n, dict)
             and set(n) == {"comment", "created"}
@@ -604,10 +646,10 @@ def _valid_issue_cache_entry(e: Any) -> bool:
             and _valid_iso_utc(n["created"])
             for n in ns
         )
-        if not (ok_b and ok_n):
+        if not ok_n:
             return False
     exp = e.get("exploration_summary")
-    return exp is None or _valid_summary(exp)
+    return exp is None or is_valid_summary(exp)
 
 
 def _valid_pr_cache_entry(e: Any) -> bool:
@@ -617,7 +659,7 @@ def _valid_pr_cache_entry(e: Any) -> bool:
         and set(e) == keys
         and isinstance(e["updated_at"], str)
         and bool(e["updated_at"])
-        and _valid_summary(e["summary"])
+        and is_valid_summary(e["summary"])
         and _is_int(e["unparsed_review_lines"])
         and e["unparsed_review_lines"] >= 0
         and isinstance(e["deviations"], list)
@@ -873,8 +915,31 @@ def collect_github(
     vault: Path, project: str, *, since: str | None = None, cache_dir: Path | None = None
 ) -> dict[str, Any]:
     """Collect normalised ``refinery.records/1`` data for ``project`` via ``gh``."""
+    return collect_project(vault, project, since=since, cache_dir=cache_dir).records
+
+
+@dataclass(frozen=True)
+class Collected:
+    """Records of one project, with facts that ``refinery.records/1`` has no field for."""
+
+    records: dict[str, Any]
+    # When each item was last updated: ``{section: {handle: time}}``.
+    updates: dict[str, dict[str, datetime]]
+    # Tasks with an open blocker that is not an issue of this repository, or with more
+    # blockers than GitHub listed.
+    blocked_elsewhere: frozenset[int]
+    # State, draft, ready, merge time and checks of every pull request, by number.
+    pull_status: dict[int, dict[str, Any]]
+    # The title of every issue and pull request, by handle.
+    titles: dict[str, str]
+
+
+def collect_project(
+    vault: Path, project: str, *, since: str | None = None, cache_dir: Path | None = None
+) -> Collected:
+    """Collect one project's records and the facts a digest needs beside them."""
     since_dt = (
-        _parse_ts(since, field="--since", exc_cls=CollectorInputError)
+        parse_utc(since, field="--since", exc_cls=CollectorInputError)
         if since is not None
         else None
     )
@@ -892,13 +957,15 @@ def collect_github(
     )
 
     kit_version = _fetch_kit_version(repo)
-    raw_issues = _gh_list("issue", repo, "number,title,state,labels,updatedAt")
+    raw_issues = _gh_list("issue", repo, "number,title,state,labels,updatedAt,blockedBy")
     pr_fields = (
-        "number,title,state,isDraft,mergedAt,updatedAt,closingIssuesReferences,statusCheckRollup"
+        "number,title,state,isDraft,mergedAt,updatedAt,closingIssuesReferences,"
+        "statusCheckRollup,author,body"
     )
     raw_pulls = _gh_list("pr", repo, pr_fields)
 
     issue_states: dict[int, str] = {}
+    titles: dict[str, str] = {}
     current_issue_keys: dict[str, str] = {}
     milestone_issues: list[tuple[int, dict[str, Any]]] = []
     task_issues: list[tuple[int, int, str, dict[str, Any]]] = []
@@ -922,11 +989,15 @@ def collect_github(
             "title": title,
             "state": "closed" if str(issue.get("state") or "").lower() == "closed" else "open",
             "labels": labels,
-            "updated_dt": _parse_ts(
+            # From the list call: a blocker elsewhere can close without a change of this issue.
+            "blockers": _extract_blocker_entries(issue.get("blockedBy"), repo=repo),
+            "blockers_complete": _blockers_complete(issue.get("blockedBy")),
+            "updated_dt": parse_utc(
                 issue.get("updatedAt"), field=f"issue #{issue['number']}.updatedAt"
             ),
         }
         issue_states[norm["number"]] = norm["state"]
+        titles[f"issue:{norm['number']}"] = title
         current_issue_keys[str(norm["number"])] = norm["updated_dt"].astimezone(UTC).isoformat()
         if "milestone" in labels and (m := _MILESTONE_TITLE_RE.match(title)):
             milestone_issues.append((int(m.group("num")), norm))
@@ -939,15 +1010,18 @@ def collect_github(
 
     current_pr_keys: dict[str, str] = {}
     prs_by_issue: dict[int, list[dict[str, Any]]] = {}
-    adr_prs: list[tuple[str, dict[str, Any]]] = []
+    adr_prs: list[tuple[str | None, dict[str, Any]]] = []
+    all_prs: list[dict[str, Any]] = []
     for pr in raw_pulls:
         if not isinstance(pr, dict) or not _is_int(pr.get("number")):
             raise CollectorError("malformed pull request entry from gh pr list")
         pr_rec = {
             **pr,
-            "updated_dt": _parse_ts(pr.get("updatedAt"), field=f"pr #{pr['number']}.updatedAt"),
+            "updated_dt": parse_utc(pr.get("updatedAt"), field=f"pr #{pr['number']}.updatedAt"),
             "closing_nums": _closing_issues(pr, repo),
         }
+        all_prs.append(pr_rec)
+        titles[f"pr:{pr_rec['number']}"] = str(pr.get("title") or "").strip()
         current_pr_keys[str(pr_rec["number"])] = pr_rec["updated_dt"].astimezone(UTC).isoformat()
         for num in pr_rec["closing_nums"]:
             prs_by_issue.setdefault(num, []).append(pr_rec)
@@ -972,6 +1046,15 @@ def collect_github(
     ]
 
     tasks: list[dict[str, Any]] = []
+    updates: dict[str, dict[str, datetime]] = {
+        "milestones": {f"issue:{i['number']}": i["updated_dt"] for _m, i in milestone_issues},
+        "tasks": {},
+        "pulls": {},
+        "explorations": {},
+        "decisions": {},
+    }
+    blocked_elsewhere: set[int] = set()
+    listed_prs = {pr["number"] for _adr, pr in adr_prs}
     unparsed_review_lines = 0
     for _m, _t, task_id, issue in sorted(task_issues, key=lambda x: (x[0], x[1], x[3]["number"])):
         best_pr = (
@@ -979,6 +1062,8 @@ def collect_github(
             if issue["number"] in prs_by_issue
             else None
         )
+        if best_pr is not None:
+            listed_prs.add(best_pr["number"])
         eff_dt = max(issue["updated_dt"], best_pr["updated_dt"]) if best_pr else issue["updated_dt"]
         if since_dt is not None and eff_dt < since_dt:
             continue
@@ -988,11 +1073,8 @@ def collect_github(
         if ientry is not None and ientry["updated_at"] == iupd and "task" in ientry:
             task_cached = ientry["task"]
         else:
-            detail = _gh_view("issue", issue["number"], repo, "number,blockedBy,comments")
-            task_cached = {
-                "blocked_by": _extract_blocker_entries(detail.get("blockedBy"), repo=repo),
-                "stop_notes": _extract_stop_notes(detail.get("comments")),
-            }
+            detail = _gh_view("issue", issue["number"], repo, "number,comments")
+            task_cached = {"stop_notes": _extract_stop_notes(detail.get("comments"))}
             updated_entry = dict(ientry) if (ientry and ientry["updated_at"] == iupd) else {}
             updated_entry.update({"updated_at": iupd, "task": task_cached})
             if issue["state"] == "closed" and "exploration" in issue["labels"]:
@@ -1000,18 +1082,16 @@ def collect_github(
                     issue["state"], detail.get("comments")
                 )
             cache["issues"][ikey] = updated_entry
-        blocked_by = _resolve_blocked_by(task_cached["blocked_by"], issue_states=issue_states)
+        blocked_by = _resolve_blocked_by(issue["blockers"], issue_states=issue_states)
+        if not issue["blockers_complete"] or any(
+            not b["same_repo"] and b["state"] != "closed" for b in issue["blockers"]
+        ):
+            blocked_elsewhere.add(issue["number"])
         stop_notes = task_cached["stop_notes"]
         pr_record: dict[str, Any] | None = None
         reviews: list[dict[str, Any]] = []
         deviations: list[str] = []
         if best_pr is not None:
-            merged_raw = best_pr.get("mergedAt")
-            merged_at = (
-                _fmt_utc(_parse_ts(merged_raw, field=f"pr #{best_pr['number']}.mergedAt"))
-                if merged_raw
-                else None
-            )
             pkey = str(best_pr["number"])
             pupd = current_pr_keys[pkey]
             pentry = cache["pulls"].get(pkey)
@@ -1027,18 +1107,16 @@ def collect_github(
                     "deviations": _parse_deviations(body),
                 }
                 cache["pulls"][pkey] = pentry
-            pstate, draft = _pr_state(best_pr), bool(best_pr.get("isDraft", False))
             pr_record = {
                 "number": best_pr["number"],
-                "state": pstate,
-                "draft": draft,
-                "ready": pstate == "open" and not draft,
-                "merged_at": merged_at,
-                "checks": _normalize_checks(best_pr.get("statusCheckRollup")),
+                **_pr_status(best_pr),
                 "summary": pentry["summary"],
             }
             reviews, deviations = pentry["reviews"], pentry["deviations"]
             unparsed_review_lines += pentry["unparsed_review_lines"]
+        updates["tasks"][f"issue:{issue['number']}"] = issue["updated_dt"]
+        if best_pr is not None:
+            updates["tasks"][f"pr:{best_pr['number']}"] = best_pr["updated_dt"]
         tasks.append(
             {
                 "id": task_id,
@@ -1051,7 +1129,7 @@ def collect_github(
                 "pr": pr_record,
                 "reviews": reviews,
                 "deviations": deviations,
-                "updated": _fmt_utc(eff_dt),
+                "updated": format_utc(eff_dt),
             }
         )
 
@@ -1072,17 +1150,18 @@ def collect_github(
                 updated_entry = dict(eentry) if (eentry and eentry["updated_at"] == eupd) else {}
                 updated_entry.update({"updated_at": eupd, "exploration_summary": summary})
                 cache["issues"][ekey] = updated_entry
+        updates["explorations"][f"issue:{issue['number']}"] = issue["updated_dt"]
         explorations.append(
             {
                 "issue": issue["number"],
                 "title": issue["title"],
                 "state": issue["state"],
                 "summary": summary,
-                "updated": _fmt_utc(issue["updated_dt"]),
+                "updated": format_utc(issue["updated_dt"]),
             }
         )
 
-    best_adr: dict[int, tuple[str, dict[str, Any]]] = {}
+    best_adr: dict[int, tuple[str | None, dict[str, Any]]] = {}
     for adr_id, pr in adr_prs:
         for num in pr["closing_nums"]:
             if num in decision_issues and (
@@ -1090,45 +1169,32 @@ def collect_github(
             ):
                 best_adr[num] = (adr_id, pr)
     used_prs = {pr["number"] for _adr, pr in best_adr.values()}
-    dec_entries: list[tuple[dict[str, Any], datetime]] = [
-        (
-            {
-                "issue": num,
-                "adr": adr_id,
-                "title": str(pr.get("title") or "").strip(),
-                "state": "open"
-                if (decision_issues[num]["state"] == "open" or _pr_state(pr) == "open")
-                else "closed",
-            },
-            max(decision_issues[num]["updated_dt"], pr["updated_dt"]),
-        )
-        for num, (adr_id, pr) in best_adr.items()
+    dec_entries = [
+        *(_decision_record(issue, best_adr.get(num)) for num, issue in decision_issues.items()),
+        *(_decision_record(None, adr) for adr in adr_prs if adr[1]["number"] not in used_prs),
     ]
-    dec_entries.extend(
-        (
-            {
-                "issue": None,
-                "adr": adr_id,
-                "title": str(pr.get("title") or "").strip(),
-                "state": "open" if _pr_state(pr) == "open" else "closed",
-            },
-            pr["updated_dt"],
-        )
-        for adr_id, pr in adr_prs
-        if pr["number"] not in used_prs
-    )
-    dec_entries.extend(
-        (
-            {"issue": num, "adr": None, "title": issue["title"], "state": issue["state"]},
-            issue["updated_dt"],
-        )
-        for num, issue in decision_issues.items()
-        if num not in best_adr
-    )
-    decisions = sorted(
-        [rec for rec, dt in dec_entries if since_dt is None or dt >= since_dt],
-        key=lambda d: (d["issue"] is None, d["issue"] or 0, d["adr"] or "", d["title"]),
-    )
+    pr_updates = {pr["number"]: pr["updated_dt"] for pr in all_prs}
+    decisions: list[dict[str, Any]] = []
+    for rec, dt in sorted(
+        dec_entries,
+        key=lambda e: (e[0]["issue"] is None, e[0]["issue"] or 0, e[0]["adr"] or "", e[0]["title"]),
+    ):
+        if since_dt is not None and dt < since_dt:
+            continue
+        decisions.append(rec)
+        if rec["issue"] is not None:
+            number = rec["issue"]
+            updates["decisions"][f"issue:{number}"] = decision_issues[number]["updated_dt"]
+        if rec["pr"] is not None:
+            number = rec["pr"]["number"]
+            updates["decisions"][f"pr:{number}"] = pr_updates[number]
+
+    pulls: list[dict[str, Any]] = []
+    for pr in sorted(all_prs, key=lambda p: p["number"]):
+        if pr["number"] in listed_prs or (since_dt is not None and pr["updated_dt"] < since_dt):
+            continue
+        pulls.append(_pull_record(pr))
+        updates["pulls"][f"pr:{pr['number']}"] = pr["updated_dt"]
 
     pruned_cache = {
         "issues": {
@@ -1147,14 +1213,22 @@ def collect_github(
         cache=pruned_cache,
     )
 
-    return {
+    records = {
         "schema": SCHEMA,
         "project": project,
-        "collected": _fmt_utc(datetime.now(UTC)),
+        "collected": format_utc(datetime.now(UTC)),
         "kit_version": kit_version,
         "unparsed_review_lines": unparsed_review_lines,
         "milestones": milestones,
         "tasks": tasks,
         "explorations": explorations,
         "decisions": decisions,
+        "pulls": pulls,
     }
+    return Collected(
+        records=records,
+        updates=updates,
+        blocked_elsewhere=frozenset(blocked_elsewhere),
+        pull_status={pr["number"]: _pr_status(pr) for pr in all_prs},
+        titles=titles,
+    )

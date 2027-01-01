@@ -1,0 +1,54 @@
+{
+  "example": [
+    {
+      "kind": "pull_request",
+      "evidence": "pr:11",
+      "title": "M2.T0: Jacobi preconditioner",
+      "need": "Ready for review; checks pass."
+    },
+    {
+      "kind": "pull_request",
+      "evidence": "pr:13",
+      "title": "Document the solver options",
+      "need": "Ready for review; no checks are configured."
+    },
+    {
+      "kind": "decision",
+      "evidence": "issue:7",
+      "title": "Decision: pivot tolerance",
+      "need": "Needs an answer."
+    },
+    {
+      "kind": "adr",
+      "evidence": "pr:12",
+      "title": "ADR-0001: pivot tolerance",
+      "need": "Needs a decision on the proposal (still a draft)."
+    },
+    {
+      "kind": "gate",
+      "evidence": "issue:1",
+      "title": "M1: Core solver",
+      "need": "All tasks are closed; the gate is due or in triage."
+    },
+    {
+      "kind": "blocked_by_decision",
+      "evidence": "issue:5",
+      "title": "M2.T1: pivoting",
+      "need": "Waits only for a decision: issue:7."
+    }
+  ],
+  "upstream": [
+    {
+      "kind": "pull_request",
+      "evidence": "pr:22",
+      "title": "Improve the error message",
+      "need": "Ready for review; checks pass."
+    },
+    {
+      "kind": "decision",
+      "evidence": "issue:21",
+      "title": "Decision: release cadence",
+      "need": "Needs an answer."
+    }
+  ]
+}

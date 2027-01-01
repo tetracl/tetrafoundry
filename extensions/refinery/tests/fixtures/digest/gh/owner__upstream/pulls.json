@@ -1,0 +1,3 @@
+[
+  {"number": 22, "title": "Improve the error message", "state": "OPEN", "isDraft": false, "mergedAt": null, "updatedAt": "2026-12-09T10:00:00Z", "closingIssuesReferences": [], "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}], "body": "## What was achieved\nImproved one error message.\n## Approach and why\nKept it small.\n## Tried and dropped\nNone.\n## Known issues and risks\nNone.\n\n*Posted by an agent session.*", "author": {"login": "example-user", "is_bot": false}}
+]

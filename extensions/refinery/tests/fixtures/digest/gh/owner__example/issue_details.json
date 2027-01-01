@@ -1,0 +1,8 @@
+{
+  "2": {"number": 2, "blockedBy": {"nodes": [], "totalCount": 0}, "comments": []},
+  "4": {"number": 4, "blockedBy": {"nodes": [], "totalCount": 0}, "comments": []},
+  "5": {"number": 5, "blockedBy": {"nodes": [{"number": 7, "state": "OPEN", "url": "https://github.com/owner/example/issues/7"}], "totalCount": 1}, "comments": []},
+  "6": {"number": 6, "blockedBy": {"nodes": [{"number": 4, "state": "OPEN", "url": "https://github.com/owner/example/issues/4"}, {"number": 7, "state": "OPEN", "url": "https://github.com/owner/example/issues/7"}], "totalCount": 2}, "comments": []},
+  "16": {"number": 16, "blockedBy": {"nodes": [], "totalCount": 0}, "comments": []},
+  "9": {"number": 9, "comments": [{"body": "## What was achieved\nCompared two orderings.\n## Approach and why\nKept it small.\n## Tried and dropped\nNone.\n## Known issues and risks\nNone.\n\n*Posted by an agent session.*"}]}
+}

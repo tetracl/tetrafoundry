@@ -5,16 +5,20 @@ from __future__ import annotations
 import bisect
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import Any
+
+from refinery.summary import is_valid_summary
 
 FACTS_SCHEMA = "refinery.facts/1"
 RECORDS_SCHEMA = "refinery.records/1"
@@ -614,7 +618,74 @@ def validate_records(doc: Any, *, label: str = "records") -> dict[str, Any]:
             raise ClaimsInputError(f"{label}.decisions[{i}].issue: expected int or null")
         if "adr" in dec and dec["adr"] is not None and not isinstance(dec["adr"], str):
             raise ClaimsInputError(f"{label}.decisions[{i}].adr: expected str or null")
+        # Records written before ADR-0006 have neither field; those with ``pulls`` are newer.
+        upgraded = "issue_state" in dec or "pr" in dec or "pulls" in doc
+        if upgraded:
+            allowed = (None,) if dec.get("issue") is None else ("open", "closed")
+            if "issue_state" not in dec or dec["issue_state"] not in allowed:
+                raise ClaimsInputError(
+                    f"{label}.decisions[{i}].issue_state: expected open or closed with an issue, "
+                    "null without one"
+                )
+        if dec.get("pr") is not None:
+            _check_pull(dec["pr"], ("number", "state", "draft"), field=f"{label}.decisions[{i}].pr")
+        elif upgraded and "pr" not in dec:
+            raise ClaimsInputError(f"{label}.decisions[{i}].pr: expected object or null")
+        if upgraded:
+            states = (dec["issue_state"], (dec["pr"] or {}).get("state"))
+            if dec.get("state") != ("open" if "open" in states else "closed"):
+                raise ClaimsInputError(
+                    f"{label}.decisions[{i}].state: expected open if the issue or the pull request "
+                    "is open, else closed"
+                )
+
+    # Records written before ADR-0008 have no ``pulls``.
+    pulls = doc.get("pulls", [])
+    if not isinstance(pulls, list):
+        raise ClaimsInputError(f"{label}.pulls: expected a list of objects")
+    for i, pull in enumerate(pulls):
+        _check_pull(pull, _PULL_FIELDS, field=f"{label}.pulls[{i}]")
     return doc
+
+
+def _one_of(*allowed: str) -> Callable[[Any], bool]:
+    return lambda value: isinstance(value, str) and value in allowed
+
+
+def _is_bool(value: Any) -> bool:
+    return isinstance(value, bool)
+
+
+def _is_iso_ts(value: Any) -> bool:
+    try:
+        _validate_iso_ts(value, field="")
+    except ClaimsInputError:
+        return False
+    return True
+
+
+# The fields of a ``pulls`` entry (design section 9).
+_PULL_FIELDS: dict[str, tuple[Callable[[Any], bool], str]] = {
+    "number": (_is_int, "int"),
+    "title": (lambda value: isinstance(value, str), "str"),
+    "bot": (_is_bool, "bool"),
+    "state": (_one_of("open", "closed", "merged"), "open, closed or merged"),
+    "draft": (_is_bool, "bool"),
+    "ready": (_is_bool, "bool"),
+    "merged_at": (lambda value: value is None or _is_iso_ts(value), "UTC timestamp or null"),
+    "checks": (_one_of("pass", "fail", "pending", "none"), "pass, fail, pending or none"),
+    "summary": (is_valid_summary, "refinery.summary/1 object"),
+    "updated": (_is_iso_ts, "UTC timestamp"),
+}
+
+
+def _check_pull(pull: Any, fields: Collection[str], *, field: str) -> None:
+    if not isinstance(pull, dict):
+        raise ClaimsInputError(f"{field}: expected object")
+    for name in fields:
+        is_valid, expected = _PULL_FIELDS[name]
+        if name not in pull or not is_valid(pull[name]):
+            raise ClaimsInputError(f"{field}.{name}: expected {expected}")
 
 
 def load_records(path: Path) -> dict[str, Any]:
@@ -994,14 +1065,26 @@ def _require_git() -> str:
     return git_bin
 
 
-def _is_git_root(base_dir: Path | None) -> bool:
-    return base_dir is not None and (base_dir / ".git").exists()
+# Set for example inside a git hook; they would send a query to another repository.
+_GIT_REPO_VARS = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+    }
+)
 
 
 def _run_git(git_bin: str, base_dir: Path, args: Sequence[str], *, text: bool = True) -> Any:
     try:
         return subprocess.run(
             [git_bin, "-C", str(base_dir), *args],
+            env={k: v for k, v in os.environ.items() if k not in _GIT_REPO_VARS},
             capture_output=True,
             text=text,
             check=False,
@@ -1029,6 +1112,22 @@ def _git_file_lines(git_bin: str, base_dir: Path, sha: str, rel_path: str) -> in
     return len(proc.stdout.splitlines())
 
 
+def _git_is_tracked(git_bin: str, target: Path) -> bool:
+    # Git also lists the files below a name that is a directory in the index, so compare.
+    args = ["--literal-pathspecs", "ls-files", "-z", "--", target.name]
+    proc = _run_git(git_bin, target.parent, args, text=False)
+    return proc.returncode == 0 and os.fsencode(target.name) in proc.stdout.split(b"\0")
+
+
+def _is_repo_root(repo_dir: Path) -> bool:
+    """Ask git, because it ignores an empty ``.git`` and uses the repository around it."""
+    if not (repo_dir / ".git").exists():
+        return False
+    proc = _run_git(_require_git(), repo_dir, ["rev-parse", "--show-toplevel"])
+    top = proc.stdout.rstrip("\n")
+    return proc.returncode == 0 and bool(top) and os.path.samefile(top, repo_dir)
+
+
 class EvidenceContext:
     """Pre-validated, indexed evidence context shared by ``check_claims`` and ``distill``."""
 
@@ -1040,11 +1139,14 @@ class EvidenceContext:
         base_dir: Path | None,
         runs: Collection[str] | None,
         fact_dirs: Sequence[tuple[dict[str, Any], Path]],
+        repo_dir: Path | None = None,
     ) -> None:
+        if repo_dir is not None and not _is_repo_root(repo_dir):
+            raise ClaimsInputError("--repo: expected the root directory of a git repository")
         self.facts = facts
         self.records = records
         self.base_dir = base_dir
-        self.is_git_root = _is_git_root(base_dir)
+        self._repo_dir = repo_dir
         self.runs = frozenset(runs) if runs is not None else frozenset()
 
         fact_keys: set[str] = set()
@@ -1059,10 +1161,11 @@ class EvidenceContext:
         issue_numbers: set[int] = set()
         adrs_by_upper: dict[str, str] = {}
         if records is not None:
-            for task in records.get("tasks", []):
-                pr = task.get("pr")
+            for item in (*records.get("tasks", []), *records.get("decisions", [])):
+                pr = item.get("pr")
                 if isinstance(pr, dict) and _is_int(pr.get("number")):
                     pr_numbers.add(pr["number"])
+            pr_numbers.update(pull["number"] for pull in records.get("pulls", []))
             for section in ("milestones", "tasks", "explorations", "decisions"):
                 for item in records.get(section, []):
                     if _is_int(item.get("issue")):
@@ -1079,6 +1182,7 @@ class EvidenceContext:
         self._git_file_lines_cache: dict[tuple[str, str], int | None] = {}
         self._disk_file_cache: dict[tuple[Path | None, str], tuple[Path, str] | None] = {}
         self._disk_lines_cache: dict[Path, int | None] = {}
+        self._untracked_cache: dict[Path, bool] = {}
 
     @classmethod
     def from_inputs(
@@ -1089,6 +1193,7 @@ class EvidenceContext:
         base_dir: Path | None = None,
         runs: Collection[str] | None = None,
         fact_dirs: FactDirs = (),
+        repo_dir: Path | None = None,
     ) -> EvidenceContext:
         """Validate ``facts``, ``records``, and ``fact_dirs`` once and build lookup indexes."""
         validated_by_id: dict[int, dict[str, Any]] = {}
@@ -1111,17 +1216,25 @@ class EvidenceContext:
             base_dir=base_dir,
             runs=runs,
             fact_dirs=validated_fact_dirs,
+            repo_dir=repo_dir,
         )
+
+    @cached_property
+    def git_dir(self) -> Path | None:
+        """The only repository that ``commit:`` and commit-cited ``file:`` handles read."""
+        if self._repo_dir is not None:
+            return self._repo_dir
+        base = self.base_dir
+        return base if base is not None and _is_repo_root(base) else None
 
     def _commit_exists(self, sha: str) -> bool:
         if sha in self._commit_cache:
             return self._commit_cache[sha]
         git_bin = _require_git()
-        if not _COMMIT_SHA_RE.fullmatch(sha) or not self.is_git_root:
+        if not _COMMIT_SHA_RE.fullmatch(sha) or self.git_dir is None:
             ok = False
         else:
-            assert self.base_dir is not None
-            ok = _git_commit_exists(git_bin, self.base_dir, sha)
+            ok = _git_commit_exists(git_bin, self.git_dir, sha)
         self._commit_cache[sha] = ok
         return ok
 
@@ -1129,8 +1242,8 @@ class EvidenceContext:
         key = (sha, rel_posix)
         if key in self._git_file_lines_cache:
             return self._git_file_lines_cache[key]
-        assert self.base_dir is not None
-        total = _git_file_lines(_require_git(), self.base_dir, sha, rel_posix)
+        assert self.git_dir is not None
+        total = _git_file_lines(_require_git(), self.git_dir, sha, rel_posix)
         self._git_file_lines_cache[key] = total
         return total
 
@@ -1141,6 +1254,15 @@ class EvidenceContext:
         res = _resolve_contained_file(base_dir, raw_rel)
         self._disk_file_cache[key] = res
         return res
+
+    def _is_untracked(self, target: Path) -> bool:
+        """Return ``True`` for a file inside a git repository that git does not track."""
+        if target not in self._untracked_cache:
+            self._untracked_cache[target] = ".git" in target.parts or (
+                any((parent / ".git").exists() for parent in target.parents)
+                and not _git_is_tracked(_require_git(), target)
+            )
+        return self._untracked_cache[target]
 
     def _disk_lines(self, target: Path) -> int | None:
         if target in self._disk_lines_cache:
@@ -1212,7 +1334,7 @@ class EvidenceContext:
                 if line_num < 1:
                     return None
             if cited_commits is not None:
-                if not self.is_git_root:
+                if self.git_dir is None:
                     return None
                 rel = _validate_rel_path(rel_str)
                 if rel is None:
@@ -1227,7 +1349,7 @@ class EvidenceContext:
                         return f"file:{rel_posix}{suffix}"
                 return None
             resolved = self._contained_file(self.base_dir, rel_str)
-            if resolved is None:
+            if resolved is None or self._is_untracked(resolved[0]):
                 return None
             target, norm_rel = resolved
             if line_num is not None:
@@ -1254,11 +1376,12 @@ def resolve_handle(
     base_dir: Path | None = None,
     runs: Collection[str] | None = None,
     fact_dirs: FactDirs = (),
+    repo_dir: Path | None = None,
     cited_commit: str | None = None,
 ) -> str | None:
     """Resolve an evidence handle against loaded facts, task records, and referenced files."""
     ctx = EvidenceContext.from_inputs(
-        facts, records, base_dir=base_dir, runs=runs, fact_dirs=fact_dirs
+        facts, records, base_dir=base_dir, runs=runs, fact_dirs=fact_dirs, repo_dir=repo_dir
     )
     commits = [cited_commit.removeprefix("commit:")] if cited_commit is not None else None
     return ctx.resolve_handle(handle, cited_commits=commits)
@@ -1518,6 +1641,7 @@ def check_claims(
     base_dir: Path | None = None,
     runs: Collection[str] | None = None,
     fact_dirs: FactDirs = (),
+    repo_dir: Path | None = None,
     _context: EvidenceContext | None = None,
 ) -> dict[str, Any]:
     """Check numeric, handle, and comparison claims in ``draft_text``."""
@@ -1525,7 +1649,7 @@ def check_claims(
         _context
         if _context is not None
         else EvidenceContext.from_inputs(
-            facts, records, base_dir=base_dir, runs=runs, fact_dirs=fact_dirs
+            facts, records, base_dir=base_dir, runs=runs, fact_dirs=fact_dirs, repo_dir=repo_dir
         )
     )
 

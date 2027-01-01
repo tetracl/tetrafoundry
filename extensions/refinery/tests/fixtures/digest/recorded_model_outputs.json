@@ -1,0 +1,58 @@
+{
+  "example": {
+    "eli5": "The solver project finished its first stage and now waits for two decisions.",
+    "points": [
+      {
+        "id": "pr:10",
+        "text": "The baseline solver is in place (pr:10).",
+        "affects": [
+          "solver"
+        ],
+        "changes_decision": "yes",
+        "effect_key": null,
+        "evidence": [
+          "pr:10"
+        ]
+      },
+      {
+        "id": "pr:20",
+        "text": "The default tolerance is corrected; old configuration files keep the old value (pr:20).",
+        "affects": [
+          "users"
+        ],
+        "changes_decision": "yes",
+        "effect_key": null,
+        "evidence": [
+          "pr:20"
+        ]
+      },
+      {
+        "id": "pr:15",
+        "text": "A dependency was updated (pr:15).",
+        "affects": [],
+        "changes_decision": "no",
+        "effect_key": null,
+        "evidence": [
+          "pr:15"
+        ]
+      }
+    ]
+  },
+  "upstream": {
+    "eli5": "The library you follow proposes a clearer error message.",
+    "points": [
+      {
+        "id": "pr:22",
+        "text": "One error message becomes clearer (pr:22).",
+        "affects": [
+          "users"
+        ],
+        "changes_decision": "no",
+        "effect_key": null,
+        "evidence": [
+          "pr:22"
+        ]
+      }
+    ]
+  }
+}

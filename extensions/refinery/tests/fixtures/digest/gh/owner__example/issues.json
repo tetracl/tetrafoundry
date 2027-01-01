@@ -1,0 +1,13 @@
+[
+  {"number": 1, "title": "M1: Core solver", "state": "OPEN", "labels": [{"name": "milestone"}], "updatedAt": "2026-12-08T10:00:00Z"},
+  {"number": 2, "title": "M1.T0: baseline solver", "state": "CLOSED", "labels": [{"name": "task"}], "updatedAt": "2026-12-09T10:00:00Z"},
+  {"number": 3, "title": "M2: Preconditioners", "state": "OPEN", "labels": [{"name": "milestone"}], "updatedAt": "2026-12-01T10:00:00Z"},
+  {"number": 4, "title": "M2.T0: Jacobi preconditioner", "state": "OPEN", "labels": [{"name": "task"}], "updatedAt": "2026-12-01T10:00:00Z"},
+  {"number": 5, "title": "M2.T1: pivoting", "state": "OPEN", "labels": [{"name": "task"}], "updatedAt": "2026-12-08T10:00:00Z"},
+  {"number": 6, "title": "M2.T2: block variant", "state": "OPEN", "labels": [{"name": "task"}], "updatedAt": "2026-12-08T10:00:00Z"},
+  {"number": 7, "title": "Decision: pivot tolerance", "state": "OPEN", "labels": [{"name": "decision"}], "updatedAt": "2026-12-01T10:00:00Z"},
+  {"number": 8, "title": "Decision: fixture naming", "state": "CLOSED", "labels": [{"name": "decision"}], "updatedAt": "2026-12-09T10:00:00Z"},
+  {"number": 9, "title": "Explore: matrix ordering", "state": "CLOSED", "labels": [{"name": "exploration"}], "updatedAt": "2026-12-09T10:00:00Z"},
+  {"number": 16, "title": "M2.T3: timing harness", "state": "OPEN", "labels": [{"name": "task"}], "updatedAt": "2026-12-08T10:00:00Z"},
+  {"number": 18, "title": "M3: Parallel solver", "state": "OPEN", "labels": [{"name": "milestone"}], "updatedAt": "2026-12-08T10:00:00Z"}
+]

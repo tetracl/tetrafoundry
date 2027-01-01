@@ -354,6 +354,7 @@ def distill_candidates(
     base_dir: Path | None = None,
     runs: Collection[str] | None = None,
     fact_dirs: FactDirs = (),
+    repo_dir: Path | None = None,
     _context: EvidenceContext | None = None,
     _candidates_validated: bool = False,
 ) -> dict[str, Any]:
@@ -363,7 +364,7 @@ def distill_candidates(
         _context
         if _context is not None
         else EvidenceContext.from_inputs(
-            facts, records, base_dir=base_dir, runs=runs, fact_dirs=fact_dirs
+            facts, records, base_dir=base_dir, runs=runs, fact_dirs=fact_dirs, repo_dir=repo_dir
         )
     )
     merged_facts = _merge_facts(ctx.facts)
