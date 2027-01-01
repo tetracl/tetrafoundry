@@ -57,10 +57,10 @@ def _explain(
 
     def render(answer: Any) -> tuple[list[Row], list[str]]:
         answer = answer if isinstance(answer, dict) else {}
-        points, problems = read_points(answer, list(aspects), {})
+        points, problems = read_points(answer, list(aspects), {}, note=False)
         routing = evidence.route(points, dict.fromkeys(aspects, handles))
         texts = {point["id"]: cite(point["text"], *handles) for point in points}
-        eli5, so_what = (plain(answer.get(key)) for key in ("eli5", "so_what"))
+        eli5, so_what = (plain(answer.get(key), note=False) for key in ("eli5", "so_what"))
         problems += [
             f"The {name} is missing."
             for name, text in (("eli5", eli5), ("so_what", so_what))
@@ -93,7 +93,7 @@ def _explain(
 
     title, *lines = (line for _, line in settle(lambda p: score(brief, p), render, evidence))
     title = title.replace(quoted(subject["title"]), _shown(subject["title"]))
-    return "\n".join([title, *(ln.replace("&lt;", "<").replace("&gt;", ">") for ln in lines)])
+    return "\n".join([title, *lines])
 
 
 def find_pull(records: dict[str, Any], number: int) -> dict[str, Any] | None:

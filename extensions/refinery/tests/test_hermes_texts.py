@@ -482,11 +482,18 @@ def test_explain_answers_in_plain_text(world: World) -> None:
         "Left out: known issues, risks and limits (empty affects).",
     ]
     # The title is still no claim, and an unsupported number is still marked.
-    given["eli5"] = "It is 98765 times faster."
+    given["eli5"] = "It takes 98765 seconds."
     answer = explain(lambda brief, problems: given, "example pr:21")
-    assert answer.startswith("Pull request “Use 'x' for 7 cases”\n\nIt is 98765 times")
+    assert answer.startswith("Pull request “Use 'x' for 7 cases”\n\nIt takes 98765 seconds")
     assert [UNVERIFIED in line for line in answer.split("\n")[:3]] == [False, False, True]
     assert "`" not in explain(lambda brief, problems: given, "example 12")
+    # What is checked is what is shown: no sign hides a number, and none is rewritten.
+    for hidden in ("https://example.org<98765ms", "<98765>", "a <!-- 98765 --> b", "<!-- 98765"):
+        given["eli5"] = f"See {hidden}."
+        shown = explain(lambda brief, problems: given, "example pr:20").split("\n")[2]
+        assert "98765" in shown and UNVERIFIED in shown, hidden
+    given["eli5"] = "Write &lt; for < here."
+    assert "\nWrite &lt; for < here (pr:20).\n" in explain(lambda b, p: given, "example pr:20")
 
 
 def test_explain_file_reads_the_commit(
