@@ -21,6 +21,28 @@ EXPECTED_LICENSE_SHA256: dict[str, str] = {
     "LICENSE-KIT": "e35e3e08589d115ae3c373ecafcb6120fc2f4ee7f1b2936104af8c461ba74f18",
 }
 
+# The parts of kit/AGENTS.md that each project writes itself (root AGENTS.md rule 13): the
+# opening, the rules numbered 11 and up, and the text under these three headings. Everything
+# between them is kit-derived.
+_PROJECT_HEADINGS = ("Checks", "Protected paths", "Lessons")
+_PROJECT_TEXT_RE = re.compile(
+    r"(?ms)(?:\A|^(?=11\. )|"
+    + "|".join(rf"(?<=^## {heading}\n)" for heading in _PROJECT_HEADINGS)
+    + r").*?(?=^## )"
+)
+_PROJECT_RULES_RE = re.compile(
+    r"(?:\r?\n)*"
+    r"(?:(?:1[1-9]|[2-9][0-9]|[1-9][0-9]{2,8})\. [^\r\n]*\r?\n(?:(?: {4}[^\r\n]*)?\r?\n)*)*"
+)
+
+# Drift the maintainer approved ahead of a kit release: (tag, section) -> SHA-256 of the exact
+# section text. An entry stops applying once the root copy is pinned to a newer tag; remove it
+# in that kit update.
+_APPROVED_SECTION_DRIFT: dict[tuple[str, str], str] = {
+    # Codex Astra as default reviewer: PR #50, docs/reviews/M2.md (GR11), issue #56.
+    ("v0.2.0", "Reviewers"): "327897d6ae190c6eb147d3e02d60ef5fd7b1ef2f09b0ec6349081018afcfc891",
+}
+
 _KIT_VERSION_RE = re.compile(
     r"<!--\s*tetrafoundry\s+kit\s+v(?P<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b[^>]*-->"
 )
@@ -298,12 +320,87 @@ def _walk_tree(root: Path, rel_prefix: str) -> tuple[dict[str, Path], dict[str, 
     return files, symlinks
 
 
+def _h2_sections(text: str) -> list[str]:
+    """Split text before every line that starts with '## '."""
+    return [section for section in re.split(r"(?m)^(?=## )", text) if section]
+
+
+def _with_approved_drift(kit: str, root: str, tag: str) -> str:
+    """Put each approved root section in place of the kit section it differs from."""
+    for (approved_tag, heading), sha256 in _APPROVED_SECTION_DRIFT.items():
+        start = f"## {heading}\n"
+        found = [section for section in _h2_sections(root) if section.startswith(start)]
+        if (
+            approved_tag == tag
+            and len(found) == 1
+            and hashlib.sha256(found[0].encode("utf-8")).hexdigest() == sha256
+        ):
+            kit = "".join(found[0] if s.startswith(start) else s for s in _h2_sections(kit))
+    return kit
+
+
+def _check_agents_md(root: str, kit: str, tag: str) -> list[str]:
+    """Verify that root AGENTS.md is the kit's text with only the project parts filled in.
+
+    This compares text and does not interpret Markdown: what a project writes in its own
+    parts is not judged.
+    """
+    opening, *blocks = _PROJECT_TEXT_RE.split(_with_approved_drift(kit, root, tag))
+    if opening or len(blocks) != 2 + len(_PROJECT_HEADINGS):
+        return [f"Cannot find the project parts of kit/AGENTS.md at {tag}"]
+
+    root_lines = root.split("\n")
+    problems: list[str] = []
+    for block in blocks:
+        sections = _h2_sections(block)
+        for section, following in zip(sections, [*sections[1:], ""], strict=True):
+            heading, next_heading = section.split("\n", 1)[0], following.split("\n", 1)[0]
+            label = f"AGENTS.md: section {heading.removeprefix('## ')!r}"
+            count = root_lines.count(heading)
+            if count != 1:
+                problems.append(
+                    f"{label} occurs {count} times"
+                    if count
+                    else f"{label} is missing (expected from kit/AGENTS.md at {tag})"
+                )
+                continue
+            if following and root_lines.count(next_heading) == 1:
+                section += f"{next_heading}\n"
+            if f"\n{section}" not in root:
+                problems.append(f"{label} differs from kit/AGENTS.md at {tag}")
+    if problems:
+        return problems
+
+    # Every section is there once. Check the order of the blocks and the text between them.
+    end = 0
+    for index, block in enumerate(blocks):
+        start = root.find(f"\n{block}", max(end - 1, 0)) + 1
+        if start == 0:
+            return [f"AGENTS.md: sections are not in the order of kit/AGENTS.md at {tag}"]
+        if index == 1 and not _PROJECT_RULES_RE.fullmatch(root, end, start):
+            problems.append(
+                "AGENTS.md: section 'Rules' has text after rule 10 that is not a rule "
+                "numbered 11 or higher"
+            )
+        end = start + len(block)
+    if end != len(root):
+        last = _h2_sections(blocks[-1])[-1].split("\n", 1)[0].removeprefix("## ")
+        problems.append(f"AGENTS.md: section {last!r} differs from kit/AGENTS.md at {tag}")
+    return problems
+
+
 def check_pinned_copy(repo_root: Path) -> list[str]:
-    """Verify root .agents/ and .claude/skills match kit/ at the pinned version tag."""
+    """Verify the root kit copy matches kit/ at the pinned version tag (ADR-0004).
+
+    Covers .agents/, .claude/skills/, CLAUDE.md and the kit-derived sections of AGENTS.md.
+    """
     try:
         tag = f"v{parse_kit_version_comment(repo_root / 'AGENTS.md')}"
+        root_agents_md = (repo_root / "AGENTS.md").read_bytes().decode("utf-8")
     except (OSError, ValueError) as exc:
         return [f"Cannot read pinned kit version from AGENTS.md: {exc}"]
+    if not re.search(rf"<!--\s*tetrafoundry\s+kit\s+{re.escape(tag)}(?=\s|-->)", root_agents_md):
+        return [f"The version comment in AGENTS.md does not name exactly {tag!r}"]
 
     if (
         run_git(
@@ -320,26 +417,34 @@ def check_pinned_copy(repo_root: Path) -> list[str]:
         "--",
         "kit/.agents",
         "kit/.claude/skills",
+        "kit/AGENTS.md",
+        "kit/CLAUDE.md",
         check=False,
         text=False,
     )
     if archive_proc.returncode != 0:
         err = archive_proc.stderr.decode("utf-8", errors="replace").strip()
-        return [f"Failed to read kit/.agents and kit/.claude/skills at {tag!r}: {err}"]
+        return [f"Failed to read the kit files at {tag!r}: {err}"]
 
     exp_files: dict[str, bytes] = {}
     exp_links: dict[str, str] = {}
     with tarfile.open(fileobj=io.BytesIO(archive_proc.stdout)) as archive:
         for member in archive.getmembers():
             rel = member.name.removeprefix("kit/")
-            if not (rel.startswith(".agents/") or rel.startswith(".claude/skills/")):
+            if not rel.startswith((".agents/", ".claude/skills/", "AGENTS.md", "CLAUDE.md")):
                 continue
             if member.issym():
                 exp_links[rel] = member.linkname
             elif member.isfile() and (fh := archive.extractfile(member)) is not None:
                 exp_files[rel] = fh.read()
 
+    kit_agents_md = exp_files.pop("AGENTS.md", b"").decode("utf-8")
+
     problems: list[str] = []
+    if not kit_agents_md:
+        problems.append(f"No regular file kit/AGENTS.md at tag {tag!r}")
+    if "CLAUDE.md" not in exp_files:
+        problems.append(f"No regular file kit/CLAUDE.md at tag {tag!r}")
     if not any(r.startswith(".agents/") for r in exp_files):
         problems.append(f"No files found under kit/.agents/ at tag {tag!r}")
     if not any(r.startswith(".claude/skills/") for r in exp_links):
@@ -358,6 +463,11 @@ def check_pinned_copy(repo_root: Path) -> list[str]:
     cf, cl = _walk_tree(repo_root / ".claude" / "skills", ".claude/skills")
     act_files = {rel: path for rel, path in {**af, **cf}.items() if rel not in ignored}
     act_links = {rel: path for rel, path in {**al, **cl}.items() if rel not in ignored}
+    claude_md = repo_root / "CLAUDE.md"
+    if claude_md.is_symlink():
+        act_links["CLAUDE.md"] = claude_md
+    elif claude_md.is_file():
+        act_files["CLAUDE.md"] = claude_md
 
     for rel, exp_bytes in sorted(exp_files.items()):
         if rel in act_links:
@@ -386,7 +496,8 @@ def check_pinned_copy(repo_root: Path) -> list[str]:
         problems.append(f"{rel}: unexpected extra file not present in {tag}")
     for rel in sorted(set(act_links) - set(exp_links) - set(exp_files)):
         problems.append(f"{rel}: unexpected extra symlink not present in {tag}")
-    return problems
+
+    return problems + _check_agents_md(root_agents_md, kit_agents_md, tag)
 
 
 def check_license_checksums(repo_root: Path) -> list[str]:
