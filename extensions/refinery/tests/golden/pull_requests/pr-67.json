@@ -1,0 +1,30 @@
+{
+  "project": "tetrafoundry",
+  "input": {
+    "number": 67,
+    "title": "#66: Kit: close rex reviewer and helper tabs after use",
+    "bot": false,
+    "state": "merged",
+    "draft": false,
+    "ready": false,
+    "merged_at": "2027-01-01T11:47:53Z",
+    "checks": "none",
+    "summary": {
+      "schema": "refinery.summary/1",
+      "sections": {
+        "achieved": "The kit now tells agents to close every `rex` tab or pane they opened for a helper agent or reviewer once it has finished and its result is saved, and to close only what they opened themselves. The changelog says how projects adopt it. Full tier: 191 passed, 2 deselected.",
+        "approach": "The rule is a short paragraph of its own in \"Orchestration\", because that section covers helper agents and reviewers alike. It names no `rex` commands, since the `rex` skill describes those for the installed version.",
+        "tried": "None.",
+        "issues": "- Projects get the rule only when they merge the section by hand after the next release.\n- This repository keeps its own line under Lessons until the root kit update."
+      },
+      "problems": []
+    },
+    "updated": "2027-01-01T11:47:59Z"
+  },
+  "ideal": {
+    "eli5": "The kit now tells agents to close the tabs and panes they opened in the terminal program rex for a helper or reviewer, once it has finished and its result is saved. They may close only what they opened themselves.",
+    "why": "If your project copies the kit, merge the new rule on closing rex tabs by hand after the next release.",
+    "routing": "main"
+  },
+  "approved": true
+}

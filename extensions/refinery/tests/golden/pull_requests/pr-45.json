@@ -1,0 +1,28 @@
+{
+  "project": "tetrafoundry",
+  "input": {
+    "number": 45,
+    "state": "merged",
+    "draft": false,
+    "ready": false,
+    "merged_at": "2026-12-10T22:58:15Z",
+    "checks": "none",
+    "summary": {
+      "schema": "refinery.summary/1",
+      "sections": {
+        "achieved": "Added all twelve M2 acceptance tests (`A1`–`A12`) across five test modules with `@pytest.mark.skip(reason=\"pending M2.T<k>\")` markers, added the five public stub modules (`registry`, `collect`, `claims`, `vault`, `distill`), and registered all six M2 CLI subcommands (`projects`, `collect github`, `check-claims`, `note write`, `note attach`, `distill`) in `refinery.cli`. The `full` check tier passes (`61 passed, 12 skipped, 2 deselected`) in 600 changed lines.",
+        "approach": "Kept `cli.py` to argument parsing and explicit pending-task exit-1 stubs so `M2.T1`–`M2.T6` own their command wiring without dummy library calls. Kept `distill` strictly to design §12 (`--facts` only) pending any ADR for `--records`. Tightened tests to isolate `gh`/machine env, positively verify cache list calls, tie `\"2.1x\"` to `2.0937`'s key, check `distill` main/appendix overflow and `PYTHONHASHSEED` determinism, test symlinked-dir escapes and unmodified-rewrite `edited: false` in `A7`/`A8`, and document `before_write`.",
+        "tried": "Initially drafted full CLI dispatch (~1,000 lines), included `--records` on `distill`, called library stubs with placeholder args in `cli.py`, and derived `VaultSafetyError` from `PermissionError`. Dropped each: explicit pending CLI stubs keep the diff at 600 lines with no dummy-arg hazards, omitting `--records` avoids an unapproved design §12 change, and `VaultSafetyError(Exception)` avoids `OSError` conflation.",
+        "issues": "Fixture files for `projects`, `collect_github`, `check_claims`, and `distill` are deferred to `M2.T1`, `M2.T2`, `M2.T4`, and `M2.T6`; each task must match the fixture layout, invalid-entry tokens (`twin-entry`, `extra-key`, `bad-repo`, `no-role`), overflow candidate counts, and fake `gh` log schema (`kind`, `object_type`) checked by these acceptance tests."
+      },
+      "problems": []
+    },
+    "title": "M2.T0: acceptance tests and public interface stubs"
+  },
+  "ideal": {
+    "eli5": "The tests that say when the next stage of Refinery is finished were written before its code. The new commands have their names, but they do nothing yet.",
+    "why": "This prepares work for the developers, and there is nothing new to use.",
+    "routing": "dropped"
+  },
+  "approved": true
+}

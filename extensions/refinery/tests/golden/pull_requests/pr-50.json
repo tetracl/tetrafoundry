@@ -1,0 +1,30 @@
+{
+  "project": "tetrafoundry",
+  "input": {
+    "number": 50,
+    "title": "Switch default reviewer to Codex Astra at high reasoning effort",
+    "bot": false,
+    "state": "merged",
+    "draft": false,
+    "ready": false,
+    "merged_at": "2026-12-12T21:36:35Z",
+    "checks": "none",
+    "summary": {
+      "schema": "refinery.summary/1",
+      "sections": {
+        "achieved": "Updated `## Reviewers` in `AGENTS.md` and `kit/AGENTS.md` to specify Codex Astra at high reasoning effort and added the corresponding `## Unreleased` entry in `CHANGELOG.md`. Full check tier passed (114 passed, 7 skipped, 2 deselected).",
+        "approach": "Kept model-agnostic prose matching the existing wording (`Codex Astra at high reasoning effort` and fallback text) rather than hardcoding CLI flags. Left `.agents/skills/` and `kit/.agents/skills/` untouched since `review/SKILL.md` already reads the reviewer model from `AGENTS.md`.",
+        "tried": "None.",
+        "issues": "Updating the kit-derived `## Reviewers` section of root `AGENTS.md` ahead of the next kit release tag (`v0.2.0` -> future release) was explicitly approved by the maintainer in session; once ADR-0004 Option 3 is implemented to check root `AGENTS.md` sections against the pinned tag, a kit release update will realign them."
+      },
+      "problems": []
+    },
+    "updated": "2026-12-12T21:36:54Z"
+  },
+  "ideal": {
+    "eli5": "The instructions for agents, here and in the kit, now name Codex Astra at high effort as the reviewer of their work. They also say what to do when that model is not available.",
+    "why": "In projects that take over the new kit text, Codex Astra becomes the default reviewer of agents' work.",
+    "routing": "appendix"
+  },
+  "approved": true
+}

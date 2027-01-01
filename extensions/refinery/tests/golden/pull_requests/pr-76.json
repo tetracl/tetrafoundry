@@ -1,0 +1,28 @@
+{
+  "project": "tetrafoundry",
+  "input": {
+    "number": 76,
+    "state": "merged",
+    "draft": false,
+    "ready": false,
+    "merged_at": "2027-01-01T16:03:26Z",
+    "checks": "none",
+    "summary": {
+      "schema": "refinery.summary/1",
+      "sections": {
+        "achieved": "`refinery.records/1` now covers every pull request and separates issue and pull request state in decisions. `tf-refinery jobs` lists a machine's scheduled jobs and rejects invalid deployments. `tf-refinery digest data` lists what changed and what needs the maintainer, without a model. `check-claims` and `distill` accept `--repo`. The full tier passes: 258 passed, 6 skipped.",
+        "approach": "Each project is collected once, in full, and the collector also returns when each item was last updated. Changes are selected from that, so an old item that still waits is never lost and no second round of requests is needed. Cron expressions are checked by a small strict parser, so there is no new dependency. An uncited `file:` handle inside a git repository resolves only if git tracks the file.",
+        "tried": "Reading blockers from cached issue details: they went out of date when a blocker in another repository closed. Blockers now come from the issue list call.",
+        "issues": "If GitHub lists only part of a task's blockers, the task is not reported as waiting for a decision. If no earlier digest note has a readable time, the digest covers 24 hours only. One unreadable repository stops the whole digest run. The source check for A4 recognises only the machine names of the example deployment. The A11 test was tried with a small demo plugin, because the Refinery plugin does not exist before T2."
+      },
+      "problems": []
+    },
+    "title": "M3.T1: Records for every pull request, jobs and digest data"
+  },
+  "ideal": {
+    "eli5": "Refinery can now list what changed in a project and what needs its maintainer, without using an AI model. It can also show which jobs are planned for a machine, and it refuses settings that are not valid.",
+    "why": "You can now run a command to check your job settings, and another to see what waits for the maintainer.",
+    "routing": "main"
+  },
+  "approved": true
+}

@@ -1,0 +1,28 @@
+{
+  "project": "tetrafoundry",
+  "input": {
+    "number": 51,
+    "state": "merged",
+    "draft": false,
+    "ready": false,
+    "merged_at": "2026-12-15T11:37:59Z",
+    "checks": "none",
+    "summary": {
+      "schema": "refinery.summary/1",
+      "sections": {
+        "achieved": "Implemented `refinery.vault` (`write_note`, `attach_svg`, `load_feedback_items`) and wired `tf-refinery note write` and `tf-refinery note attach` in `refinery.cli`. Enabled acceptance tests A7–A10 and added regression tests for strict §11 region updates, whole-note marker validation, `dir_fd` + `O_NOFOLLOW` anchoring, `REFINERY_STATE_DIR` vault exclusion, idempotent locked state updates, FIFO refusal, SVG validation, and concurrency races. `full` checks passed (`123 passed, 3 skipped, 2 deselected`).",
+        "approach": "Validated all region markers across the note in one byte-level pass and replaced only the target region span so outside bytes survive verbatim. Anchored vault and state-directory operations to `O_NOFOLLOW`-verified directory descriptors with `sameopenfile` parent checks, inode verification right before `renameat`/`linkat`, `O_NONBLOCK` FIFO checks, and `flock` serialization. Used idempotent feedback writes with rollback on commit refusal, pre-commit attachment-index validation, and byte-level SVG XML parsing.",
+        "tried": "Dropped appending missing regions to existing notes to strictly follow §11 and protect `.svg` files. Replaced lossy UTF-8 decoding with strict exit-3 refusal, replaced pathname-based writes and lock opens with `dir_fd` + `O_NOFOLLOW` anchoring, and switched lock creation from `O_CREAT|O_NOFOLLOW` to `O_CREAT|O_EXCL|O_NOFOLLOW` with fallback after hitting a macOS XNU concurrent-open `ENOENT` race in the 6-thread test.",
+        "issues": "Total diff is 1,449 insertions and 11 deletions (`885` in `vault.py`, `511` in `test_vault_writer.py`, `46` in `cli.py`, `7` in `docs/plans/M2.md`), confirmed by the maintainer in session. Conflict-copy detection covers common Obsidian/Dropbox/Syncthing filename patterns and may miss custom sync tools. On POSIX without kernel compare-and-swap `renameat`, an external replacement in the single syscall window between final inode verification and `renameat` cannot be prevented at user level."
+      },
+      "problems": []
+    },
+    "title": "M2.T5: vault writer and SVG attachments"
+  },
+  "ideal": {
+    "eli5": "Refinery can now write notes and SVG images into an Obsidian vault. It changes only its own marked part of a note and leaves all other text exactly as it was.",
+    "why": "You can add your own text to a generated note, as long as it stands outside the marked part.",
+    "routing": "main"
+  },
+  "approved": true
+}
