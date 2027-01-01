@@ -38,6 +38,7 @@ _PRIVATE_RE = re.compile(
     re.IGNORECASE,
 )
 _REMOVED = "(removed)"
+_BOLD_RE = re.compile(r"(?<![\w*])\*\*(?=[^\s*])(.+?)(?<=[^\s*])\*\*(?![\w*])")
 
 
 def _one_line(text: Any) -> str:
@@ -51,15 +52,21 @@ def _one_line(text: Any) -> str:
     return line
 
 
-def plain(text: Any) -> str:
+def plain(text: Any, *, note: bool = True) -> str:
     """Make model text one line that cannot hide anything from the checker or load anything.
 
     Code spans, fences, comments and links are not checked as prose, so their marks are removed.
+    In a ``note``, signs that could start HTML become entities; a chat shows them as they are.
     """
     line = re.sub("~{2,}", "~", _one_line(text).replace("`", "")).replace("%%", "%")
-    line = line.replace("<", "&lt;").replace(">", "&gt;").replace("[", "(").replace("]", ")")
+    line = line.replace("[", "(").replace("]", ")").replace(UNVERIFIED, "")
+    if note:
+        line = line.replace("<", "&lt;").replace(">", "&gt;")
+    else:
+        line = _BOLD_RE.sub(r"\1", line)
+        line = line.replace("<!--", "<!- -")  # last, so that no other step makes a comment
     # Marks of headings and lists go; a sign in front of a number stays.
-    return re.sub(r"^(?:[#*|\s]|[-+](?=[-+\s]|$))+", "", line.replace(UNVERIFIED, "")).strip()
+    return re.sub(r"^(?:[#*|\s]|[-+](?=[-+\s]|$))+", "", line).strip()
 
 
 def quoted(text: Any) -> str:
@@ -220,7 +227,7 @@ def settle(
 
 
 def read_points(
-    answer: dict[str, Any], wanted: list[str], fixed: dict[str, str]
+    answer: dict[str, Any], wanted: list[str], fixed: dict[str, str], *, note: bool = True
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Return one valid point for each wanted ID, and what the model left out.
 
@@ -235,7 +242,7 @@ def read_points(
     points, problems = [], []
     for point_id in wanted:
         point = given.get(point_id, {})
-        text = fixed.get(point_id) or plain(point.get("text"))
+        text = fixed.get(point_id) or plain(point.get("text"), note=note)
         affects = point.get("affects")
         decision = point.get("changes_decision")
         if (

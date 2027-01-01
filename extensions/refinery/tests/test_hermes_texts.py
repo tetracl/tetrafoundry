@@ -447,8 +447,8 @@ def test_explain_pull_request(world: World) -> None:
         return _explanation("change", "reason", "risk")
 
     answer = explain(score, "example pr:20")
-    assert "A short answer (pr:20)." in answer and "- It matters (pr:20)." in answer
-    assert "**So what:** Nothing." in answer and "Left out: known issues" in answer
+    assert "\nIn short: A short answer (pr:20).\n" in answer and "• It matters (pr:20)." in answer
+    assert "\nSo what: Nothing.\n" in answer and "Left out: known issues" in answer
     assert UNVERIFIED not in answer and len(briefs) == 1
     assert briefs[0]["summary"]["achieved"] == "Fixed the default tolerance."
     assert briefs[0]["audience"] == "students"
@@ -458,6 +458,69 @@ def test_explain_pull_request(world: World) -> None:
     assert len(briefs) == 1
     with pytest.raises(load_hermes_module("command").CommandError, match="99"):
         explain(score, "example pr:99")
+
+
+def test_explain_answers_in_plain_text(world: World) -> None:
+    """Hermes shows the answer of a slash command as it is, so Markdown would stay visible."""
+    _deployment(world)
+    world.add_pull(21, "Use `x` for 7 cases")
+    explain = load_hermes_module("explain").explain
+    given = _explanation("change", "reason", "risk", text="It holds for a < b and b > c.")
+    given["points"][1]["changes_decision"] = "no"
+    answer = explain(lambda brief, problems: given, "example pr:20")
+    assert answer.split("\n")[4:] == [
+        "What matters:",
+        "• It holds for a < b and b > c (pr:20).",
+        "",
+        "So what: Nothing.",
+        "",
+        "Details:",
+        "• It holds for a < b and b > c (pr:20).",
+        "",
+        "Sources: pr:20",
+        "",
+        "Left out: known issues, risks and limits (empty affects).",
+    ]
+    # The title is still no claim, and an unsupported number is still marked.
+    given["eli5"] = "It takes 98765 seconds."
+    answer = explain(lambda brief, problems: given, "example pr:21")
+    assert answer.startswith(
+        "Pull request “Use 'x' for 7 cases”\n\nIn short: It takes 98765 seconds"
+    )
+    assert [UNVERIFIED in line for line in answer.split("\n")[:3]] == [False, False, True]
+    assert "`" not in explain(lambda brief, problems: given, "example 12")
+    # What is checked is what is shown: no sign hides a number, and none is rewritten.
+    for hidden in (
+        "See https://example.org<98765ms.",
+        "<98765>",
+        "a <!-- 98765 --> b",
+        "<!-- 98765",
+        "<!⚠ unverified-- 98765 -->.",
+        "<!**-**- 98765 -->.",
+        "> 98765. This is the limit.",
+        "98765. This is the limit.",
+        "> - 98765) This is the limit.",
+    ):
+        points = [{**point, "text": hidden} for point in given["points"]]
+        answer = explain(
+            lambda brief, problems, points=points, hidden=hidden: {
+                "eli5": hidden,
+                "so_what": hidden,
+                "points": points,
+            },
+            "example pr:20",
+        )
+        shown = [line for line in answer.split("\n") if "98765" in line]
+        assert len(shown) == 4 and all(UNVERIFIED in line for line in shown), hidden
+    # A number in one point does not support a comparison in the next.
+    given = _explanation("change", "reason", "risk", text="It leaves 0 lines pr:20")
+    given["points"][1]["text"] = "It is faster"
+    answer = explain(lambda brief, problems: given, "example pr:20")
+    assert "• It leaves 0 lines pr:20\n" in answer
+    assert f"• It is faster (pr:20). {UNVERIFIED}\n" in answer
+    given["eli5"] = "**Write** &lt; for < in 'a**b' and **here**."
+    answer = explain(lambda brief, problems: given, "example pr:20")
+    assert "\nIn short: Write &lt; for < in 'a**b' and here (pr:20).\n" in answer
 
 
 def test_explain_file_reads_the_commit(
@@ -485,7 +548,7 @@ def test_explain_file_reads_the_commit(
     answer = explain(score, "example src/a.py")
     assert briefs[0]["content"] == "committed = True\n"
     assert "file:src/a.py, commit:" in answer and UNVERIFIED not in answer
-    assert "**File `LICENSE`**" in explain(score, "example file:LICENSE")
+    assert explain(score, "example file:LICENSE").startswith("File “LICENSE”\n")
     # A variable from a git hook does not lead to another repository.
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))
     assert "file:src/a.py" in explain(score, "example src/a.py")
