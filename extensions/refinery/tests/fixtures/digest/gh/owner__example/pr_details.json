@@ -1,0 +1,5 @@
+{
+  "10": {"number": 10, "body": "## What was achieved\nImplemented the baseline solver.\n## Approach and why\nKept it small.\n## Tried and dropped\nNone.\n## Known issues and risks\nNone.\n\n*Posted by an agent session.*", "reviews": []},
+  "11": {"number": 11, "body": "## What was achieved\nAdded a Jacobi preconditioner.\n## Approach and why\nKept it small.\n## Tried and dropped\nNone.\n## Known issues and risks\nNone.\n\n*Posted by an agent session.*", "reviews": []},
+  "17": {"number": 17, "body": "", "reviews": []}
+}

@@ -16,9 +16,20 @@ def _log(entry: dict[str, object]) -> None:
             fh.write(json.dumps(entry) + "\n")
 
 
+def _fixtures_dir() -> Path:
+    """Use ``<fixtures>/<owner>__<name>`` for the requested repository when it exists."""
+    root, argv = Path(os.environ["FAKE_GH_FIXTURES"]), sys.argv[1:]
+    repo = ""
+    if "--repo" in argv:
+        repo = argv[argv.index("--repo") + 1]
+    elif len(argv) >= 2 and argv[0] == "api":
+        repo = "/".join(argv[1].split("/")[1:3])
+    own = root / repo.replace("/", "__")
+    return own if repo and own.is_dir() else root
+
+
 def _load(name: str) -> object:
-    fixtures = Path(os.environ["FAKE_GH_FIXTURES"])
-    return json.loads((fixtures / name).read_text(encoding="utf-8"))
+    return json.loads((_fixtures_dir() / name).read_text(encoding="utf-8"))
 
 
 def _requested_fields(argv: list[str]) -> list[str] | None:
@@ -39,7 +50,7 @@ def _project_obj(obj: object, fields: list[str]) -> dict[str, object]:
 def main(argv: list[str]) -> int:
     if len(argv) >= 2 and argv[0] == "api" and argv[1].endswith("/contents/AGENTS.md"):
         _log({"kind": "list", "object_type": "agents_md", "args": argv})
-        path = Path(os.environ["FAKE_GH_FIXTURES"]) / "agents_md.json"
+        path = _fixtures_dir() / "agents_md.json"
         if not path.is_file():
             print("gh: Not Found (HTTP 404)", file=sys.stderr)
             return 1

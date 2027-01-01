@@ -226,11 +226,14 @@ def test_collect_github_since_preserves_milestone_counts(tmp_path: Path) -> None
     assert data["decisions"] == [
         {
             "issue": 5,
+            "issue_state": "open",
             "adr": "ADR-0001",
+            "pr": {"number": 12, "state": "open", "draft": False},
             "title": "ADR-0001: pivot tolerance default",
             "state": "open",
         }
     ]
+    assert [p["number"] for p in data["pulls"]] == [15]
 
 
 def test_collect_github_missing_gh_and_error_exit_1(tmp_path: Path) -> None:

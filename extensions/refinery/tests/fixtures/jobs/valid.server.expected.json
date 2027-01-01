@@ -1,0 +1,19 @@
+{
+  "schema": "refinery.jobs/1",
+  "machine": "server",
+  "timezone": "Europe/London",
+  "jobs": [
+    {
+      "job": "ingest",
+      "cron": "*/10 * * * *",
+      "skill": null,
+      "command": "tf-refinery runs ingest"
+    },
+    {
+      "job": "digest",
+      "cron": "0 7 * * *",
+      "skill": "refinery-digest",
+      "command": null
+    }
+  ]
+}

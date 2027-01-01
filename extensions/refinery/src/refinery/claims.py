@@ -614,7 +614,25 @@ def validate_records(doc: Any, *, label: str = "records") -> dict[str, Any]:
             raise ClaimsInputError(f"{label}.decisions[{i}].issue: expected int or null")
         if "adr" in dec and dec["adr"] is not None and not isinstance(dec["adr"], str):
             raise ClaimsInputError(f"{label}.decisions[{i}].adr: expected str or null")
+        if dec.get("issue_state") not in (None, "open", "closed"):
+            raise ClaimsInputError(f"{label}.decisions[{i}].issue_state: expected open or closed")
+        if dec.get("pr") is not None:
+            _validate_pull(dec["pr"], field=f"{label}.decisions[{i}].pr")
+
+    # Records written before ADR-0008 have no ``pulls``.
+    pulls = doc.get("pulls", [])
+    if not isinstance(pulls, list):
+        raise ClaimsInputError(f"{label}.pulls: expected a list of objects")
+    for i, pull in enumerate(pulls):
+        _validate_pull(pull, field=f"{label}.pulls[{i}]")
     return doc
+
+
+def _validate_pull(pull: Any, *, field: str) -> None:
+    if not isinstance(pull, dict) or not _is_int(pull.get("number")):
+        raise ClaimsInputError(f"{field}: expected object with int number")
+    if pull.get("state") not in ("open", "closed", "merged"):
+        raise ClaimsInputError(f"{field}.state: expected open, closed or merged")
 
 
 def load_records(path: Path) -> dict[str, Any]:
@@ -1029,6 +1047,11 @@ def _git_file_lines(git_bin: str, base_dir: Path, sha: str, rel_path: str) -> in
     return len(proc.stdout.splitlines())
 
 
+def _git_is_tracked(git_bin: str, target: Path) -> bool:
+    args = ["--literal-pathspecs", "ls-files", "--error-unmatch", "--", target.name]
+    return _run_git(git_bin, target.parent, args).returncode == 0
+
+
 class EvidenceContext:
     """Pre-validated, indexed evidence context shared by ``check_claims`` and ``distill``."""
 
@@ -1040,11 +1063,15 @@ class EvidenceContext:
         base_dir: Path | None,
         runs: Collection[str] | None,
         fact_dirs: Sequence[tuple[dict[str, Any], Path]],
+        repo_dir: Path | None = None,
     ) -> None:
+        if repo_dir is not None and not _is_git_root(repo_dir):
+            raise ClaimsInputError("--repo: expected the root directory of a git repository")
         self.facts = facts
         self.records = records
         self.base_dir = base_dir
-        self.is_git_root = _is_git_root(base_dir)
+        # ``commit:`` and commit-cited ``file:`` handles are read from this repository only.
+        self.git_dir = repo_dir or (base_dir if _is_git_root(base_dir) else None)
         self.runs = frozenset(runs) if runs is not None else frozenset()
 
         fact_keys: set[str] = set()
@@ -1059,10 +1086,11 @@ class EvidenceContext:
         issue_numbers: set[int] = set()
         adrs_by_upper: dict[str, str] = {}
         if records is not None:
-            for task in records.get("tasks", []):
-                pr = task.get("pr")
+            for item in (*records.get("tasks", []), *records.get("decisions", [])):
+                pr = item.get("pr")
                 if isinstance(pr, dict) and _is_int(pr.get("number")):
                     pr_numbers.add(pr["number"])
+            pr_numbers.update(pull["number"] for pull in records.get("pulls", []))
             for section in ("milestones", "tasks", "explorations", "decisions"):
                 for item in records.get(section, []):
                     if _is_int(item.get("issue")):
@@ -1079,6 +1107,7 @@ class EvidenceContext:
         self._git_file_lines_cache: dict[tuple[str, str], int | None] = {}
         self._disk_file_cache: dict[tuple[Path | None, str], tuple[Path, str] | None] = {}
         self._disk_lines_cache: dict[Path, int | None] = {}
+        self._untracked_cache: dict[Path, bool] = {}
 
     @classmethod
     def from_inputs(
@@ -1089,6 +1118,7 @@ class EvidenceContext:
         base_dir: Path | None = None,
         runs: Collection[str] | None = None,
         fact_dirs: FactDirs = (),
+        repo_dir: Path | None = None,
     ) -> EvidenceContext:
         """Validate ``facts``, ``records``, and ``fact_dirs`` once and build lookup indexes."""
         validated_by_id: dict[int, dict[str, Any]] = {}
@@ -1111,17 +1141,17 @@ class EvidenceContext:
             base_dir=base_dir,
             runs=runs,
             fact_dirs=validated_fact_dirs,
+            repo_dir=repo_dir,
         )
 
     def _commit_exists(self, sha: str) -> bool:
         if sha in self._commit_cache:
             return self._commit_cache[sha]
         git_bin = _require_git()
-        if not _COMMIT_SHA_RE.fullmatch(sha) or not self.is_git_root:
+        if not _COMMIT_SHA_RE.fullmatch(sha) or self.git_dir is None:
             ok = False
         else:
-            assert self.base_dir is not None
-            ok = _git_commit_exists(git_bin, self.base_dir, sha)
+            ok = _git_commit_exists(git_bin, self.git_dir, sha)
         self._commit_cache[sha] = ok
         return ok
 
@@ -1129,8 +1159,8 @@ class EvidenceContext:
         key = (sha, rel_posix)
         if key in self._git_file_lines_cache:
             return self._git_file_lines_cache[key]
-        assert self.base_dir is not None
-        total = _git_file_lines(_require_git(), self.base_dir, sha, rel_posix)
+        assert self.git_dir is not None
+        total = _git_file_lines(_require_git(), self.git_dir, sha, rel_posix)
         self._git_file_lines_cache[key] = total
         return total
 
@@ -1141,6 +1171,14 @@ class EvidenceContext:
         res = _resolve_contained_file(base_dir, raw_rel)
         self._disk_file_cache[key] = res
         return res
+
+    def _is_untracked(self, target: Path) -> bool:
+        """Return ``True`` for a file inside a git repository that git does not track."""
+        if target not in self._untracked_cache:
+            self._untracked_cache[target] = any(
+                (parent / ".git").exists() for parent in target.parents
+            ) and not _git_is_tracked(_require_git(), target)
+        return self._untracked_cache[target]
 
     def _disk_lines(self, target: Path) -> int | None:
         if target in self._disk_lines_cache:
@@ -1212,7 +1250,7 @@ class EvidenceContext:
                 if line_num < 1:
                     return None
             if cited_commits is not None:
-                if not self.is_git_root:
+                if self.git_dir is None:
                     return None
                 rel = _validate_rel_path(rel_str)
                 if rel is None:
@@ -1227,7 +1265,7 @@ class EvidenceContext:
                         return f"file:{rel_posix}{suffix}"
                 return None
             resolved = self._contained_file(self.base_dir, rel_str)
-            if resolved is None:
+            if resolved is None or self._is_untracked(resolved[0]):
                 return None
             target, norm_rel = resolved
             if line_num is not None:
@@ -1254,11 +1292,12 @@ def resolve_handle(
     base_dir: Path | None = None,
     runs: Collection[str] | None = None,
     fact_dirs: FactDirs = (),
+    repo_dir: Path | None = None,
     cited_commit: str | None = None,
 ) -> str | None:
     """Resolve an evidence handle against loaded facts, task records, and referenced files."""
     ctx = EvidenceContext.from_inputs(
-        facts, records, base_dir=base_dir, runs=runs, fact_dirs=fact_dirs
+        facts, records, base_dir=base_dir, runs=runs, fact_dirs=fact_dirs, repo_dir=repo_dir
     )
     commits = [cited_commit.removeprefix("commit:")] if cited_commit is not None else None
     return ctx.resolve_handle(handle, cited_commits=commits)
@@ -1518,6 +1557,7 @@ def check_claims(
     base_dir: Path | None = None,
     runs: Collection[str] | None = None,
     fact_dirs: FactDirs = (),
+    repo_dir: Path | None = None,
     _context: EvidenceContext | None = None,
 ) -> dict[str, Any]:
     """Check numeric, handle, and comparison claims in ``draft_text``."""
@@ -1525,7 +1565,7 @@ def check_claims(
         _context
         if _context is not None
         else EvidenceContext.from_inputs(
-            facts, records, base_dir=base_dir, runs=runs, fact_dirs=fact_dirs
+            facts, records, base_dir=base_dir, runs=runs, fact_dirs=fact_dirs, repo_dir=repo_dir
         )
     )
 

@@ -374,18 +374,23 @@ def _load_project_entries(vault: Path) -> list[dict[str, Any]]:
     return entries
 
 
-def load_projects(vault: Path, machine: str | None = None) -> dict[str, Any]:
-    """Load projects from the vault and resolve paths for ``machine``."""
+def load_deployment_for(vault: Path, machine: str | None = None) -> tuple[str, dict[str, Any]]:
+    """Load the deployment and select ``machine``, or else the one in ``REFINERY_MACHINE``."""
     selected = os.environ.get("REFINERY_MACHINE") if machine is None else machine
     if selected is None or not selected.strip():
         raise RegistryError("no machine specified: pass --machine or set REFINERY_MACHINE")
     _require_name(selected, context="machine")
-
-    vault_path = Path(vault)
-    deployment = load_deployment(vault_path)
-    declared_machines = deployment["machines"]
-    if selected not in declared_machines:
+    deployment = load_deployment(Path(vault))
+    if selected not in deployment["machines"]:
         raise RegistryError(f"machine {selected!r} is not declared in Refinery/Deployment.md")
+    return selected, deployment
+
+
+def load_projects(vault: Path, machine: str | None = None) -> dict[str, Any]:
+    """Load projects from the vault and resolve paths for ``machine``."""
+    vault_path = Path(vault)
+    selected, deployment = load_deployment_for(vault_path, machine)
+    declared_machines = deployment["machines"]
 
     resolved: list[dict[str, Any]] = []
     for entry in _load_project_entries(vault_path):
@@ -414,6 +419,11 @@ def load_projects(vault: Path, machine: str | None = None) -> dict[str, Any]:
             }
         )
     return {"schema": SCHEMA, "machine": selected, "projects": resolved}
+
+
+def list_projects(vault: Path) -> list[dict[str, Any]]:
+    """Load every project entry in ``Projects.md`` without requiring a machine."""
+    return _load_project_entries(Path(vault))
 
 
 def find_project(vault: Path, name: str) -> dict[str, Any]:
