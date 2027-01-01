@@ -18,10 +18,13 @@ from .evidence import (
     Evidence,
     Row,
     cite,
+    confine,
+    handles_in,
+    mark,
     plain,
     quoted,
     read_points,
-    settle,
+    redraft,
 )
 
 logger = logging.getLogger(__name__)
@@ -32,6 +35,7 @@ REGION = "digest"
 NO_SUMMARY = "No summary (pull request predates kit 0.2.0)"
 NO_ADR_SUMMARY = "No summary"  # the kit does not ask for one (ADR-0009)
 SINCE_LABEL = "Changes since:"
+MAX_MAIN, MAX_APPENDIX = 5, 3  # design section 12
 
 NEEDS_YOU = "Needs you"
 ELI5 = "ELI5"
@@ -43,12 +47,19 @@ EXPLORATIONS = "Explorations closed"
 PROVENANCE = "Provenance"
 SECTIONS = (NEEDS_YOU, ELI5, ATTENTION, MILESTONES, ROUTINE, EXPLORATIONS, PROVENANCE)
 
-_SINCE_RE = re.compile(rf"^- {re.escape(SINCE_LABEL)} (\S+)$", re.MULTILINE)
+REGION_RE = re.compile(
+    rf"^<!-- refinery:begin {REGION} v\d+ sha=[0-9a-f]+ -->\n(?P<body>.*?)"
+    rf"^<!-- refinery:end {REGION} -->$",
+    re.DOTALL | re.MULTILINE,
+)
+_SINCE_RE = re.compile(
+    rf"^- {re.escape(SINCE_LABEL)} (\d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\dZ)$", re.MULTILINE
+)
 
 
 def missing_summary(pull: dict[str, Any]) -> str | None:
-    """Return the sentence that stands in for a missing K1 summary."""
-    if any(pull["summary"]["sections"].values()):
+    """Return the sentence that stands in for a missing or incomplete K1 summary."""
+    if all(pull["summary"]["sections"].values()):
         return None
     return NO_ADR_SUMMARY if pull["adr"] else NO_SUMMARY
 
@@ -80,7 +91,8 @@ def _brief(project: dict[str, Any]) -> dict[str, Any]:
             for pull in project["pull_requests"]
         ],
         "changed_issues": {h: titles[h] for h in handles if h in titles},
-        "waiting": project["needs_you"] or project["waiting_for_maintainer"],
+        # What waits in a followed project stands only in its callout.
+        "waiting": project["needs_you"],
     }
 
 
@@ -102,40 +114,93 @@ def _milestones(project: dict[str, Any]) -> list[str]:
     ]
 
 
-def _render(
-    project: dict[str, Any], answer: dict[str, Any], evidence: Evidence
-) -> tuple[list[Row], list[str]]:
-    """Return the lines of one project, each with its section, and what the answer lacks."""
+def _draft(project: dict[str, Any], score: Score, evidence: Evidence) -> dict[str, Any]:
+    """Return the texts and scores for one project."""
+    brief = _brief(project)
     pulls = {pull["evidence"]: pull for pull in project["pull_requests"]}
     fixed = {handle: text for handle, pull in pulls.items() if (text := missing_summary(pull))}
-    points, problems = read_points(answer, list(pulls), fixed)
-    routing = evidence.route(points, {handle: [handle] for handle in pulls})
+    waiting = [item["evidence"] for item in brief["waiting"]]
+    # Everything the model was told about the project as a whole.
+    sources = list(dict.fromkeys([*pulls, *brief["changed_issues"], *waiting]))
+    named = {
+        item["id"]: handles_in(item["id"], item["title"], *(item["summary"] or {}).values())
+        for item in brief["items"]
+    }
+
+    def read(answer: Any) -> tuple[dict[str, Any], list[str], list[str]]:
+        answer = answer if isinstance(answer, dict) else {}
+        points, problems = read_points(answer, list(pulls), fixed)
+        eli5 = plain(answer.get("eli5"))
+        if not eli5:
+            problems.append("The eli5 is missing.")
+        eli5, wrong = confine(eli5 or NOT_WRITTEN, set(sources).union(*named.values()))
+        problems += wrong
+        texts = {}
+        for point in points:
+            handle, text = point["id"], point["text"]
+            if handle not in fixed and text != NOT_WRITTEN:
+                texts[handle], wrong = confine(cite(text, handle), named[handle])
+                problems += wrong
+        draft = {"eli5": eli5, "sources": sources, "points": points, "texts": texts, "fixed": fixed}
+        return draft, [eli5, "", *texts.values()], problems
+
+    # Without a change there is nothing to explain.
+    if not any(project["changed"].values()):
+        return read({})[0]
+    return redraft(lambda problems: score(brief, problems), read, evidence)
+
+
+def _route(routings: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Apply the limits of design section 12 to the whole note.
+
+    Evidence is checked for each project, but the limits count for the note. No point has an
+    effect key, so they all rank the same and the order is that of project and ID.
+    """
+    main = sorted((name, h) for name, routing in routings.items() for h in routing["main"])
+    rest = [(name, h) for name, routing in routings.items() for h in routing["appendix"]]
+    appendix = sorted([*main[MAX_MAIN:], *rest])
+    main = main[:MAX_MAIN]
+    reasons = {name: dict(routing["reasons"]) for name, routing in routings.items()}
+    for name, handle in appendix[MAX_APPENDIX:]:
+        reasons[name][handle] = "appendix capacity exceeded"
+    return {
+        name: {
+            "main": [h for owner, h in main if owner == name],
+            "appendix": [h for owner, h in appendix[:MAX_APPENDIX] if owner == name],
+            "reasons": reasons[name],
+        }
+        for name in routings
+    }
+
+
+def _render(project: dict[str, Any], draft: dict[str, Any], routing: dict[str, Any]) -> list[Row]:
+    """Return the lines of one project, each with its section."""
+    pulls = {pull["evidence"]: pull for pull in project["pull_requests"]}
+    fixed, texts = draft["fixed"], draft["texts"]
     changed = [handle for handles in project["changed"].values() for handle in handles]
 
     def describe(handle: str) -> str:
         status = "Merged" if pulls[handle]["status"] == "merged" else "Ready"
-        text = next(point["text"] for point in points if point["id"] == handle)
-        if handle in fixed or text == NOT_WRITTEN:
-            return f"- {status}: {quoted(pulls[handle]['title'])} ({handle}). {text}"
-        return f"- {status}: {cite(text, handle)}"
+        if handle in texts:
+            return f"- {status}: {texts[handle]}"
+        text = fixed.get(handle, NOT_WRITTEN)
+        return f"- {status}: {quoted(pulls[handle]['title'])} ({handle}). {text}"
 
     eli5: list[str] = []
     if changed:
-        text = plain(answer.get("eli5") or "")
-        if not text:
-            problems.append("The eli5 is missing.")
-        eli5 = [text or NOT_WRITTEN, "", f"Evidence: {', '.join(list(pulls) or changed)}"]
+        eli5 = [draft["eli5"]]
+        if draft["sources"]:
+            eli5 += ["", f"Evidence: {', '.join(draft['sources'])}"]
     elif project["needs_you"] or project["waiting_for_maintainer"]:
         eli5 = [UNCHANGED]
 
-    main = routing["main"]
-    bots = [h for h in pulls if pulls[h]["bot"] and h not in main]
-    others = [h for h in routing["appendix"] if h not in bots]
-    dropped = []
-    for handle, reason in routing["reasons"].items():
-        line = f"- Dropped: {quoted(pulls[handle]['title'])} ({handle}): {reason}."
-        shown = handle in bots
-        dropped.append(line if shown or handle not in fixed else f"{line} {fixed[handle]}")
+    bots = [handle for handle in routing["appendix"] if pulls[handle]["bot"]]
+    others = [handle for handle in routing["appendix"] if handle not in bots]
+    dropped = [
+        f"- Dropped: {quoted(pulls[handle]['title'])} ({handle}): {reason}. "
+        f"{fixed.get(handle, '')}".rstrip()
+        for handle, reason in sorted(routing["reasons"].items())
+    ]
     left_out = [h for h in changed if h.startswith("pr:") and h not in pulls]
 
     records = project["records"]
@@ -148,7 +213,7 @@ def _render(
         NEEDS_YOU: _items(project["needs_you"]),
         ELI5: eli5,
         ATTENTION: [
-            *map(describe, main),
+            *map(describe, routing["main"]),
             *_callout("Waiting for the maintainer", _items(project["waiting_for_maintainer"])),
         ],
         MILESTONES: _milestones(project) if eli5 else [],
@@ -164,19 +229,22 @@ def _render(
         PROVENANCE: [*provenance, *dropped] if eli5 else [],
     }
     # An empty line after each section keeps its sentences apart from the next one.
-    return [(s, line) for s in SECTIONS if lines[s] for line in (*lines[s], "")], problems
+    return [(s, line) for s in SECTIONS if lines[s] for line in (*lines[s], "")]
 
 
-def _project_rows(project: dict[str, Any], score: Score) -> list[Row]:
-    evidence = Evidence(project["name"], project["records"])
-    brief = _brief(project)
-    # Without a change there is nothing to explain.
-    needs_model = any(project["changed"].values())
-    return settle(
-        lambda problems: score(brief, problems) if needs_model else {},
-        lambda answer: _render(project, answer if isinstance(answer, dict) else {}, evidence),
-        evidence,
-    )
+def _rows(projects: list[dict[str, Any]], score: Score) -> dict[str, list[Row]]:
+    """Return the checked lines of every project."""
+    evidence = {p["name"]: Evidence(p["name"], p["records"]) for p in projects}
+    drafts = {p["name"]: _draft(p, score, evidence[p["name"]]) for p in projects}
+    routings = {
+        name: evidence[name].route(draft["points"], {p["id"]: [p["id"]] for p in draft["points"]})
+        for name, draft in drafts.items()
+    }
+    routed = _route(routings)
+    return {
+        p["name"]: mark(_render(p, drafts[p["name"]], routed[p["name"]]), evidence[p["name"]])
+        for p in projects
+    }
 
 
 def _compose(rows: dict[str, list[Row]], provenance: list[str]) -> str:
@@ -232,12 +300,13 @@ def _written_since(date: str) -> str | None:
     """Return where the period of this day's note starts, when there is one already."""
     path = vault_dir() / note_path(date)
     try:
-        found = _SINCE_RE.search(path.read_text(encoding="utf-8-sig"))
+        region = REGION_RE.search(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError) as exc:
         raise CommandError(f"cannot read Refinery/{note_path(date)}") from exc
-    return found.group(1) if found else None
+    found = _SINCE_RE.findall(region.group("body")) if region else []
+    return found[-1] if found else None
 
 
 def run_digest(
@@ -257,7 +326,7 @@ def run_digest(
     # A second run on one day replaces the note, so it also covers the first run's period.
     if earlier is not None and earlier < data["since"]:
         data = _collect(earlier)
-    rows = {project["name"]: _project_rows(project, score) for project in data["projects"]}
+    rows = _rows(data["projects"], score)
     model = model_name()
     provenance = [
         f"- Digest time: {data['collected']}",

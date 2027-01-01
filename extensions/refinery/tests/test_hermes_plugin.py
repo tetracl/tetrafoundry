@@ -27,20 +27,25 @@ print("PROBE " + json.dumps({"plugins": found, "commands": sorted(manager._plugi
 SCHEDULE_PROBE = """
 import json, os
 os.environ["HERMES_HOME"] = os.environ["PROBE_HOME"]
-from cron.jobs import create_job, list_jobs
+from cron.jobs import create_job, list_jobs, pause_job
 from hermes_cli.plugins import get_plugin_manager
 from tools.registry import discover_builtin_tools
+from tools.skills_tool import skill_view
 discover_builtin_tools()
 manager = get_plugin_manager()
 manager.discover_and_load()
 for name in ("backup", "refinery-digest", "refinery-old"):
     create_job("as before", "0 1 * * *", name=name)
+pause_job("refinery-digest")
 fields = ("name", "schedule_display", "timezone", "skills", "script", "prompt", "deliver")
+fields += ("enabled",)
 runs = []
 for _ in range(2):
     answer = manager._plugin_commands["refinery-schedule"]["handler"]("")
     jobs = [{key: job.get(key) for key in fields} for job in list_jobs(include_disabled=True)]
     runs.append({"answer": answer, "jobs": jobs})
+skills = ("refinery", "refinery-digest", "refinery-distill")
+runs.append({name: json.loads(skill_view(name))["success"] for name in skills})
 print("PROBE " + json.dumps(runs))
 """
 
@@ -51,7 +56,11 @@ def _probe(plugin_dir: Path, name: str, tmp_path: Path, probe: str, **env_extra:
     assert hermes is not None, "this test needs an installed Hermes"
     home, script = tmp_path / "home", tmp_path / "probe.py"
     shutil.copytree(plugin_dir, home / "plugins" / name)
-    (home / "config.yaml").write_text(f"plugins:\n  enabled: [{name}]\n", "utf-8")
+    (home / "config.yaml").write_text(
+        f"plugins:\n  enabled: [{name}]\n"
+        f"skills:\n  external_dirs: [{json.dumps(str(HERMES_DIR.parent / 'skills'))}]\n",
+        "utf-8",
+    )
     script.write_text(probe, "utf-8")
     # Hermes finds its packages through its own home, so the probe changes the home
     # after the start and before any plugin is looked up.
@@ -87,7 +96,7 @@ def test_schedule_command_in_hermes(tmp_path: Path) -> None:
     """/refinery-schedule works on Hermes's own scheduler, and a second run changes nothing."""
     valid = Path(__file__).resolve().parent / "fixtures" / "jobs" / "valid"
     path = os.pathsep.join([str(Path(tf_refinery_bin()).parent), os.environ.get("PATH", "")])
-    first, second = _probe(
+    first, second, skills = _probe(
         HERMES_DIR,
         "refinery",
         tmp_path,
@@ -99,7 +108,8 @@ def test_schedule_command_in_hermes(tmp_path: Path) -> None:
     jobs = {job.pop("name"): job for job in first["jobs"]}
     assert "refinery-old" not in jobs and jobs["backup"]["prompt"] == "as before"
     assert jobs["refinery-digest"]["skills"] == ["refinery-digest"]
-    assert jobs["refinery-digest"]["deliver"] == "local"
+    assert jobs["refinery-digest"]["deliver"] == "local" and jobs["refinery-digest"]["enabled"]
+    assert list(skills.values()) == [True] * 3
     wanted = json.loads((valid.parent / "valid.server.expected.json").read_text("utf-8"))
     assert {
         f"refinery-{job['job']}": (job["cron"], wanted["timezone"]) for job in wanted["jobs"]

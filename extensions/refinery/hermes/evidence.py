@@ -7,7 +7,7 @@ import re
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from .command import refinery
 
@@ -17,23 +17,42 @@ NOT_WRITTEN = "No explanation was written."
 
 Row = tuple[str, str]  # where a line belongs, and the line
 Ask = Callable[[list[str]], Any]
+Draft = TypeVar("Draft")
 
 _HANDLE_END = r"(?![A-Za-z0-9])"
+_HANDLE_RE = re.compile(
+    r"(?<![A-Za-z0-9:/.-])(?:(?:pr|issue|adr):\d+|(?:commit|file|run|fact|fig):[^\s()\[\]{}<>\"'`|,;]+)"
+)
+# Design section 3.8: what must not reach a note. Host names cannot be told from other words.
+_PRIVATE_RE = re.compile(
+    r"-----BEGIN[^-]*-----\S*"
+    r"|\b(?:gh[oprsu]|github_pat)_\w{10,}|(?<![A-Za-z0-9])sk-[\w-]{17,}|AKIA[0-9A-Z]{16}"
+    r"|(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]+"
+    r"|\b(?:password|secret|token|api_key)\s*=\s*\S{8,}"
+    r"|(?<![\w.])/(?:Users|home|root|private|tmp|var)/\S*|\b[A-Za-z]:\\\S*",
+    re.IGNORECASE,
+)
+_REMOVED = "(removed)"
+
+
+def _one_line(text: Any) -> str:
+    """Return a string as one line without private data; anything else is no text."""
+    return _PRIVATE_RE.sub(_REMOVED, " ".join(text.split())) if isinstance(text, str) else ""
 
 
 def plain(text: Any) -> str:
     """Make model text one line that cannot hide anything from the checker or load anything.
 
-    Code spans, comments and links are not checked as prose, so their marks are removed.
+    Code spans, fences, comments and links are not checked as prose, so their marks are removed.
     """
-    line = " ".join(str(text).split()).replace("`", "").replace("%%", "%")
+    line = re.sub("~{2,}", "~", _one_line(text).replace("`", "")).replace("%%", "%")
     line = line.replace("<", "&lt;").replace("[", "(").replace("]", ")")
-    return line.replace(UNVERIFIED, "").lstrip("#>-*+=| ").strip()
+    return line.replace(UNVERIFIED, "").lstrip("#>-*+=|~ ").strip()
 
 
 def quoted(text: Any) -> str:
     """Show text from GitHub as it is, in a code span, where its numbers are not claims."""
-    line = " ".join(str(text).split()).replace("`", "'").replace("<!--", "<!- -")
+    line = _one_line(text).replace("`", "'").replace("<!--", "<!- -")
     # Obsidian plugins run code spans that start with these characters.
     return f"`{line.lstrip('=$ ') or '(no title)'}`"
 
@@ -44,6 +63,22 @@ def cite(text: str, *handles: str) -> str:
     if not missing:
         return text
     return f"{text.rstrip().rstrip('.')} ({', '.join(missing)})."
+
+
+def handles_in(*texts: str) -> set[str]:
+    """Return the evidence handles that texts name."""
+    return {m.group().rstrip(".:!?") for text in texts for m in _HANDLE_RE.finditer(text)}
+
+
+def confine(line: str, allowed: set[str]) -> tuple[str, list[str]]:
+    """Mark a line that cites something its input does not name; also return the problem.
+
+    The checker cannot see this, because the other source exists.
+    """
+    other = sorted(handles_in(line) - allowed)
+    if not other:
+        return line, []
+    return f"{line} {UNVERIFIED}", [f"{', '.join(other)} is not a source of this line: {line}"]
 
 
 class Evidence:
@@ -105,28 +140,50 @@ class Evidence:
         return self.distill({"schema": "refinery.candidates/1", "candidates": candidates})
 
 
-def settle(
-    ask: Ask, render: Callable[[Any], tuple[list[Row], list[str]]], evidence: Evidence
-) -> list[Row]:
-    """Ask, check and redraft at most twice; mark what still does not resolve.
+def _open_claims(lines: list[str], evidence: Evidence) -> list[dict[str, Any]]:
+    claims = evidence.check("\n".join(lines))["claims"]
+    return [claim for claim in claims if not claim["resolved"]]
 
-    ``render`` turns an answer into lines and names what the answer lacks.
+
+def redraft(
+    ask: Ask, read: Callable[[Any], tuple[Draft, list[str], list[str]]], evidence: Evidence
+) -> Draft:
+    """Ask and check, and ask again at most twice; return the last draft.
+
+    ``read`` turns an answer into a draft, its lines, and what is wrong with it.
     """
-    problems: list[str] = []
-    rows: list[Row] = []
-    for _ in range(MAX_REDRAFTS + 1):
-        rows, problems = render(ask(problems))
-        claims = evidence.check("\n".join(line for _, line in rows))["claims"]
-        open_claims = [claim for claim in claims if not claim["resolved"]]
-        for claim in open_claims:
-            line = rows[claim["line"] - 1][1].strip()
+    draft, lines, problems = read(ask([]))
+    for attempt in range(MAX_REDRAFTS + 1):
+        if attempt:
+            draft, lines, problems = read(ask(problems))
+        for claim in _open_claims(lines, evidence):
+            line = lines[claim["line"] - 1].strip()
             problems.append(f"The {claim['kind']} {claim['text']!r} has no source, in: {line}")
         if not problems:
             break
-    for number in {claim["line"] for claim in open_claims}:
+    return draft
+
+
+def mark(rows: list[Row], evidence: Evidence) -> list[Row]:
+    """Mark every line with a claim that does not resolve."""
+    marked = list(rows)
+    for number in {claim["line"] for claim in _open_claims([line for _, line in rows], evidence)}:
         place, line = rows[number - 1]
-        rows[number - 1] = (place, f"{line} {UNVERIFIED}")
-    return rows
+        if not line.endswith(UNVERIFIED):
+            marked[number - 1] = (place, f"{line} {UNVERIFIED}")
+    return marked
+
+
+def settle(
+    ask: Ask, render: Callable[[Any], tuple[list[Row], list[str]]], evidence: Evidence
+) -> list[Row]:
+    """Draft lines that need no further step, and mark what still does not resolve."""
+
+    def read(answer: Any) -> tuple[list[Row], list[str], list[str]]:
+        rows, problems = render(answer)
+        return rows, [line for _, line in rows], problems
+
+    return mark(redraft(ask, read, evidence), evidence)
 
 
 def read_points(
@@ -137,11 +194,15 @@ def read_points(
     ``fixed`` holds texts that code writes, whatever the model says.
     """
     raw = answer.get("points")
-    given = {p.get("id"): p for p in raw if isinstance(p, dict)} if isinstance(raw, list) else {}
+    given = {
+        point["id"]: point
+        for point in (raw if isinstance(raw, list) else [])
+        if isinstance(point, dict) and isinstance(point.get("id"), str)
+    }
     points, problems = [], []
     for point_id in wanted:
         point = given.get(point_id, {})
-        text = fixed.get(point_id) or plain(point.get("text") or "")
+        text = fixed.get(point_id) or plain(point.get("text"))
         affects = point.get("affects")
         decision = point.get("changes_decision")
         if (

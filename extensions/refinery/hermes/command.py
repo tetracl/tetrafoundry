@@ -7,11 +7,27 @@ import os
 import re
 import shutil
 import subprocess
+import textwrap
 from pathlib import Path
 from typing import Any
 
 PROGRAM = "tf-refinery"
 _TIMEOUT_S = 900
+# Set for example inside a git hook; they would send a command to another repository.
+_GIT_VARS = frozenset(
+    f"GIT_{name}"
+    for name in (
+        "DIR",
+        "WORK_TREE",
+        "COMMON_DIR",
+        "INDEX_FILE",
+        "OBJECT_DIRECTORY",
+        "ALTERNATE_OBJECT_DIRECTORIES",
+        "NAMESPACE",
+        "PREFIX",
+    )
+)
+_YAML_RE = re.compile(r"^[ \t]*```+[ \t]*yaml[ \t]*\n(.*?)^[ \t]*```", re.DOTALL | re.MULTILINE)
 _AUDIENCE_RE = re.compile(r"^audience:[ \t]*(?P<value>.*(?:\n[ \t]+\S.*)*)", re.MULTILINE)
 
 
@@ -43,6 +59,7 @@ def run_program(argv: list[str], *, ok: tuple[int, ...] = (0,)) -> str:
     try:
         proc = subprocess.run(
             [program, *argv[1:]],
+            env={key: value for key, value in os.environ.items() if key not in _GIT_VARS},
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -83,7 +100,8 @@ def guidance(project: str) -> dict[str, str | None]:
     ``profile`` may name another audience for this project; it then counts (section 8).
     """
     folder = vault_dir()
-    found = _AUDIENCE_RE.search(_read(folder / "Deployment.md") or "")
+    block = _YAML_RE.search((_read(folder / "Deployment.md") or "").replace("\r\n", "\n"))
+    found = _AUDIENCE_RE.search(textwrap.dedent(block.group(1))) if block else None
     audience = " ".join(found.group("value").split()).lstrip(">|- ") if found else ""
     if audience[:1] in {'"', "'"}:
         audience = audience[1:].partition(audience[0])[0]

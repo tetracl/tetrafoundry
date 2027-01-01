@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -13,12 +13,18 @@ from typing import Any
 import pytest
 from _hermes import load_hermes_module
 
-from tests._helpers import tf_refinery_bin
+from tests._helpers import run_git, tf_refinery_bin
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 DIGEST_DIR = FIXTURES_DIR / "digest"
 SINCE = "2026-12-09T00:00:00Z"
 UNVERIFIED = "⚠ unverified"
+K1_TITLES = (
+    "What was achieved",
+    "Approach and why",
+    "Tried and dropped",
+    "Known issues and risks",
+)
 
 
 class World:
@@ -117,16 +123,98 @@ def test_open_claims_are_redrafted_twice_and_then_marked(world: World) -> None:
     assert len([brief for brief, _ in world.calls if brief["name"] == "example"]) == 2
 
 
-@pytest.mark.parametrize("answer", [None, {}, {"eli5": 3, "points": "x"}, {"points": [None, 1]}])
+@pytest.mark.parametrize(
+    "answer", [None, {}, {"eli5": 3, "points": "x"}, {"points": [None, {"id": []}]}]
+)
 def test_an_unusable_answer_is_said_and_loses_no_item(world: World, answer: Any) -> None:
     world.answers["example"] = answer
     note = world.digest()
     assert note is not None
     assert len([brief for brief, _ in world.calls if brief["name"] == "example"]) == 3
-    assert "No explanation was written." in note or answer == {"eli5": 3, "points": "x"}
+    assert "No explanation was written." in _section(note, "ELI5").partition("###")[2]
     provenance = _section(note, "Provenance")
     assert "`Fix the tolerance default` (pr:20): empty affects." in provenance
     assert "`Decision: pivot tolerance` (issue:7): Needs an answer." in note
+
+
+def test_text_cannot_switch_the_checker_off(world: World) -> None:
+    """A fence in one text must not hide a claim in the next one."""
+    for fence in ("~~~", "1. ~~~", "```", "- ~~~~ x"):
+        world.answers["example"]["eli5"] = f"{fence} All is well."
+        world.point("pr:20")["text"] = "It is 42 times faster."
+        note = world.digest()
+        assert note is not None and "~~" not in note and "```" not in note
+        assert f"- Merged: It is 42 times faster (pr:20). {UNVERIFIED}" in note.splitlines()
+
+
+def test_a_citation_of_another_source_is_marked(world: World) -> None:
+    """pr:10 exists, so the checker accepts it, but it is not the source of this point."""
+    world.point("pr:20")["text"] = "The tolerance is corrected (pr:10)."
+    note = world.digest()
+    assert note is not None
+    marked = [line for line in note.splitlines() if UNVERIFIED in line]
+    assert marked == [f"- Merged: The tolerance is corrected (pr:10) (pr:20). {UNVERIFIED}"]
+    problems = [problems for brief, problems in world.calls if brief["name"] == "example"]
+    assert len(problems) == 3 and "pr:10 is not a source" in problems[1][0]
+
+
+def test_limits_count_for_the_whole_note(world: World) -> None:
+    for number in range(30, 39):
+        world.add_pull(number, f"Change {number}")
+    world.answers["upstream"]["points"][0]["changes_decision"] = "yes"
+    note = world.digest()
+    assert note is not None
+    attention, routine = (_section(note, name) for name in ("Worth your attention", "Routine"))
+    assert attention.count("Merged: ") + attention.count("Ready: ") == 5
+    assert routine.count("Merged: ") + routine.count("Ready: ") == 3
+    dropped = [line for line in note.splitlines() if "appendix capacity exceeded" in line]
+    assert len(dropped) == 4 and "pr:22" in dropped[-1]  # the last in the order of the IDs
+
+
+def test_bots_follow_the_routing(world: World) -> None:
+    """Routine groups the bots' pull requests that are kept; a dropped one is not shown there."""
+    note = world.digest()
+    assert note is not None
+    assert "pr:15" not in _section(note, "Routine") and "pr:15" in _section(note, "Provenance")
+    world.point("pr:15")["affects"] = ["users"]
+    note = world.digest()
+    assert note is not None
+    bots = _section(note, "Routine").partition("Pull requests by bots")[2].partition("[!info]")[0]
+    assert "(pr:15). No summary" in bots and "pr:15" not in _section(note, "Provenance")
+
+
+def test_eli5_names_all_its_sources(world: World) -> None:
+    note = world.digest()
+    assert note is not None
+    sources = [x for x in _section(note, "ELI5").splitlines() if x.startswith("Evidence: ")]
+    assert {"pr:10", "pr:20", "issue:7"} <= set(sources[0][10:].split(", "))
+
+
+@pytest.mark.parametrize("missing", range(4))
+def test_an_incomplete_summary_is_no_summary(world: World, missing: int) -> None:
+    parts = [f"## {title}\nWord.\n" for title in K1_TITLES]
+    complete = "".join(parts)
+    del parts[missing]
+    body = "".join(parts)
+    world.add_pull(30, "ADR-0002: format", body=body)
+    world.add_pull(31, "Ordinary change", body=body)
+    world.add_pull(32, "Complete", body=complete)
+    note = world.digest()
+    assert note is not None
+    assert "`ADR-0002: format` (pr:30). No summary\n" in note
+    assert "`Ordinary change` (pr:31). No summary (pull request predates kit 0.2.0)\n" in note
+    assert "Text for pr:32." in note
+
+
+def test_private_data_stays_out(world: World) -> None:
+    secrets = ["/home/someone/private/x", "/Users/someone", "ghp_" + "a1B2" * 9, "sk-" + "x9" * 12]
+    world.add_pull(30, f"Use {' and '.join(secrets)} now", body="")
+    world.point("pr:20")["text"] = f"It reads {secrets[0]} with token={secrets[2]} (pr:20)."
+    note = world.digest()
+    assert note is not None and "`Use (removed) and (removed) and (removed) and" in note
+    assert not any(secret in note for secret in secrets)
+    plain = load_hermes_module("evidence").plain
+    assert plain("See src/home/a.py and tmp/b.") == "See src/home/a.py and tmp/b."
 
 
 def test_hostile_text_stays_text(world: World) -> None:
@@ -152,6 +240,12 @@ def test_second_run_on_a_day_covers_the_first_one(world: World) -> None:
     # By default the second run starts at the first one's time, and would lose its content.
     second = world.digest(since=None)
     assert second is not None and f"- Changes since: {SINCE}" in second
+    # The user's own text in the note says nothing about the period.
+    world.note().write_text(
+        f"- Changes since: 0000\n- Changes since: 2020-01-01T00:00:00Z\n{second}"
+    )
+    third = world.digest(since=None)
+    assert third is not None and third.count(f"- Changes since: {SINCE}") == 1
     assert "The baseline solver is in place (pr:10)." in second
 
 
@@ -170,7 +264,9 @@ def test_brief_names_the_audience_and_the_users_notes(world: World) -> None:
         "my group  # readers": "my group",
         ">-\n  my whole\n  group\ntimezone: UTC": "my whole group",
     }.items():
-        text = f"```yaml\naudience: {written}\n```\n"
+        block = f"```yaml\naudience: {written}\n```\n"
+        indented = "".join(f"  {line}\n" for line in block.splitlines())
+        text = f"audience: not this one\n\n{indented}"
         (folder / "Deployment.md").write_text(text, "utf-8")
         assert guidance("example")["audience"] == expected
     (folder / "Explain Style.md").write_text("Be brief.\n", "utf-8")
@@ -237,13 +333,17 @@ def test_explain_pull_request(world: World) -> None:
         explain(score, "example pr:99")
 
 
-def test_explain_file_reads_the_commit(world: World, tmp_path: Path) -> None:
+def test_explain_file_reads_the_commit(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repo = tmp_path / "checkout"
     (repo / "src").mkdir(parents=True)
     (repo / "src" / "a.py").write_text("committed = True\n", "utf-8")
-    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.org"]
-    for args in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "one"]):
-        subprocess.run([*git, *args], check=True, capture_output=True)
+    (repo / "LICENSE").write_text("Free.\n", "utf-8")
+    who = ("-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false")
+    run_git(repo, "init", "-q")
+    run_git(repo, "add", ".")
+    run_git(repo, *who, "commit", "-q", "--no-verify", "-m", "one")
     (repo / "src" / "a.py").write_text("changed = True\n", "utf-8")
     (repo / "new.py").write_text("x = 1\n", "utf-8")
     _deployment(world, example=str(repo))
@@ -257,12 +357,19 @@ def test_explain_file_reads_the_commit(world: World, tmp_path: Path) -> None:
     answer = explain(score, "example src/a.py")
     assert briefs[0]["content"] == "committed = True\n"
     assert "file:src/a.py, commit:" in answer and UNVERIFIED not in answer
+    assert "**File `LICENSE`**" in explain(score, "example file:LICENSE")
+    # A variable from a git hook does not lead to another repository.
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))
+    assert "file:src/a.py" in explain(score, "example src/a.py")
     error = load_hermes_module("command").CommandError
     for bad in ("new.py", "src/", "../a.py", "/etc/hosts"):
         with pytest.raises(error):
             explain(score, f"example {bad}")
     with pytest.raises(error, match="no local path"):
         explain(score, "upstream src/a.py")
+    _deployment(world, upstream=str(repo / "src"))
+    with pytest.raises(error, match="not a repository's root"):
+        explain(score, "upstream a.py")
 
 
 def test_explain_arguments(world: World) -> None:
@@ -301,6 +408,7 @@ def test_refine_rewrites_only_the_models_lines(world: World) -> None:
         "Said simply.",
         "- Merged: Said simply (pr:10).",
         "- Merged: Said simply (pr:20).",
+        "> - Ready: Said simply (pr:22).",
     ]
     assert {brief["wish"] for brief in briefs} == {"use simple words"}
     assert "No summary" not in json.dumps([brief["lines"] for brief in briefs])
@@ -314,10 +422,10 @@ def test_refine_rewrites_only_the_models_lines(world: World) -> None:
 def test_refine_arguments(world: World) -> None:
     module = load_hermes_module("refine")
     error = load_hermes_module("command").CommandError
-    for usage in ("", "latest", "Projects.md shorter", "../x shorter"):
+    for usage in ("", "Projects.md shorter", "../x shorter"):
         assert module.refine(world.score, usage) == module.USAGE
     with pytest.raises(error, match="no digest note"):
-        module.refine(world.score, "latest shorter")
+        module.refine(world.score, "latest")
     with pytest.raises(error, match="2026-01-01"):
         module.refine(world.score, "Digests/2026-01-01 Digest.md shorter")
 
@@ -358,8 +466,11 @@ def test_scheduler_repairs_changed_jobs(tmp_path: Path) -> None:
             del jobs[job_id]
         else:
             job_id = job_id or args["name"]
-            jobs.setdefault(job_id, {"job_id": job_id}).update(args)
-            jobs[job_id]["prompt_preview"] = args["prompt"]
+            job = jobs.setdefault(job_id, {"job_id": job_id, "enabled": True})
+            if action == "resume":
+                job["enabled"] = True
+            else:
+                job.update(args, prompt_preview=args["prompt"])
         return json.dumps({"success": True})
 
     wanted = {
@@ -374,7 +485,7 @@ def test_scheduler_repairs_changed_jobs(tmp_path: Path) -> None:
     assert module.sync_jobs(wanted, scheduler) == []
     jobs["refinery-digest"]["enabled_toolsets"] = ["terminal"]
     script = tmp_path / "scripts" / "refinery-ingest.sh"
-    script.write_text("something else\n", "utf-8")
+    script.write_text(script.read_text("utf-8").replace("tf-refinery x", "old"), "utf-8")
     assert module.sync_jobs(wanted, scheduler) == [
         "updated refinery-digest",
         "updated refinery-ingest",
@@ -382,6 +493,42 @@ def test_scheduler_repairs_changed_jobs(tmp_path: Path) -> None:
     assert module.sync_jobs(wanted, scheduler) == []
     assert "exec tf-refinery x" in script.read_text("utf-8")
 
+    for changed in ({"enabled": False}, {"deliver": "telegram"}, {"repeat": "1/3"}):
+        jobs["refinery-digest"].update(changed)
+        assert module.sync_jobs(wanted, scheduler) == ["updated refinery-digest"]
+        assert module.sync_jobs(wanted, scheduler) == []
+
+    # A file that is not ours is never replaced, and the job is left as it is.
+    error = load_hermes_module("command").CommandError
+    script.write_text("#!/bin/sh\nmine\n", "utf-8")
+    with pytest.raises(error, match="not Refinery's"):
+        module.sync_jobs(wanted, scheduler)
+    assert script.read_text("utf-8") == "#!/bin/sh\nmine\n"
+    script.unlink()
+    (tmp_path / "other.sh").write_text("other\n", "utf-8")
+    script.symlink_to(tmp_path / "other.sh")
+    with pytest.raises(error, match="not Refinery's"):
+        module.sync_jobs(wanted, scheduler)
+    assert (tmp_path / "other.sh").read_text("utf-8") == "other\n"
+
     refused = module.HermesScheduler(lambda tool, args: '{"error": "no"}', tmp_path)
     with pytest.raises(load_hermes_module("command").CommandError, match="refused: no"):
         refused.list()
+
+
+def test_plugin_registers_its_tools_and_commands(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OBSIDIAN_VAULT_PATH", raising=False)
+    tools: dict[str, Any] = {}
+    commands: dict[str, Any] = {}
+    ctx = SimpleNamespace(
+        register_tool=lambda name, toolset, schema, handler: tools.update({name: handler}),
+        register_command=lambda name, handler, **_: commands.update({name: handler}),
+    )
+    load_hermes_module("digest_job")
+    sys.modules["_refinery_hermes"].register(ctx)  # type: ignore[attr-defined]
+    names = ("projects", "jobs", "records", "digest_data", "check_claims", "distill", "digest")
+    assert set(tools) == {f"refinery_{name}" for name in names}
+    assert "M6" in commands["feedback"]("x") and "M6" in commands["apply-proposals"]("")
+    # A tool answers with the failure instead of raising it.
+    monkeypatch.setenv("PATH", "")
+    assert "not installed" in json.loads(tools["refinery_projects"]({}))["error"]

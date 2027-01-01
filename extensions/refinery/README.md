@@ -32,7 +32,7 @@ you have chosen in Hermes for short texts and scores.
      role: maintainer     # follower, if you only follow the project
      digest: true
      path:
-       my-machine: ~/projects/example
+       <machine name>: ~/projects/example
    ```
 
    `Deployment.md` says who reads the texts, and what runs where and when. Start
@@ -67,7 +67,7 @@ you have chosen in Hermes for short texts and scores.
 | "Write the digest" | Writes `Refinery/Digests/<date> Digest.md`: what changed and what needs you |
 | `/explain [project] pr:12` | Explains a pull request from its summary |
 | `/explain [project] path/to/file` | Explains a file at the newest commit of your checkout. The file goes to your model |
-| `/refine <date or latest> <what to change>` | Rewrites the texts of a digest note |
+| `/refine <date or latest> [what to change]` | Rewrites the texts of a digest note |
 | `/refinery-schedule` | Makes the scheduled jobs match `Deployment.md`. It changes only jobs whose name starts with `refinery-` |
 | `/feedback`, `/apply-proposals` | Not available yet |
 
@@ -80,4 +80,6 @@ Good to know:
 - A second run on the same day replaces that day's note and covers both periods.
 - Text you write outside the markers of a note stays as it is. If you change text
   between them, it is stored before the note is rewritten.
+- A digest shows at most five points under "Worth your attention" and three under
+  "Routine", over all projects. "Provenance" lists what was left out.
 - `⚠ unverified` marks a claim that no record supports.

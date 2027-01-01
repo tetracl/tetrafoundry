@@ -15,6 +15,7 @@ _FIELDS = ("name", "schedule", "timezone", "skill", "command")
 _PROMPT = "Do what the loaded skill says, once. Nobody is there to answer questions."
 # Only Refinery's own tools, and none from MCP.
 _TOOLSETS = [TOOLSET, "no_mcp"]
+_SCRIPT_HEAD = "#!/usr/bin/env bash\n# Written by /refinery-schedule.\n"
 
 
 class Scheduler(Protocol):
@@ -78,7 +79,21 @@ class HermesScheduler:
 
     @staticmethod
     def _script(command: str) -> str:
-        return f"#!/usr/bin/env bash\n# Written by /refinery-schedule.\nexec {command}\n"
+        return f"{_SCRIPT_HEAD}exec {command}\n"
+
+    def _write_script(self, name: str, command: str) -> None:
+        """Write a script, but never over a file that this command did not write."""
+        path = self._scripts / name
+        refused = CommandError(f"the script {name} in Hermes's folder is not Refinery's; move it")
+        if path.is_symlink():
+            raise refused
+        try:
+            self._scripts.mkdir(parents=True, exist_ok=True)
+            if path.exists() and not path.read_text("utf-8", "replace").startswith(_SCRIPT_HEAD):
+                raise refused
+            path.write_text(self._script(command), "utf-8")
+        except OSError as exc:
+            raise CommandError(f"cannot write the script {name}: {type(exc).__name__}") from exc
 
     def _payload(self, fields: dict[str, Any]) -> dict[str, Any]:
         """Return the job settings for a skill, or for a command that needs no model."""
@@ -92,16 +107,22 @@ class HermesScheduler:
             }
         # Hermes runs scripts only from its own folder.
         name = f"{fields['name']}.sh"
-        self._scripts.mkdir(parents=True, exist_ok=True)
-        (self._scripts / name).write_text(self._script(fields["command"]), "utf-8")
+        self._write_script(name, fields["command"])
         return {"skills": [], "prompt": "", "script": name, "no_agent": True}
 
     def _target(self, job: dict[str, Any]) -> tuple[str | None, str | None]:
         """Return the skill or command a job runs; neither when it was set up differently."""
+        if (
+            not job.get("enabled", True)
+            or job.get("deliver") != "local"
+            or job.get("repeat") != "forever"
+        ):
+            return None, None
         if job.get("no_agent"):
             name = f"{job['name']}.sh"
             path = self._scripts / name
-            if job.get("script") == name and not job.get("skills") and path.is_file():
+            own = path.is_file() and not path.is_symlink()
+            if job.get("script") == name and not job.get("skills") and own:
                 text = path.read_text("utf-8", errors="replace")
                 command = text.rstrip("\n").rpartition("\nexec ")[2]
                 if text == self._script(command):
@@ -135,15 +156,21 @@ class HermesScheduler:
         return {
             "schedule": fields["schedule"],
             "timezone": fields["timezone"] or "",
+            # The digest goes to the vault only, so no chat receives the run's last message.
+            # Hermes does not list ``failure_deliver``, so it is set but cannot be compared.
+            "deliver": "local",
+            "failure_deliver": "",
+            "repeat": "forever",
             **self._payload(fields),
         }
 
     def create(self, fields: dict[str, Any]) -> None:
-        # The digest goes to the vault only, so no chat receives the run's last message.
-        self._call("create", name=fields["name"], deliver="local", **self._settings(fields))
+        self._call("create", name=fields["name"], **self._settings(fields))
 
     def update(self, job_id: str, fields: dict[str, Any]) -> None:
         self._call("update", job_id=job_id, **self._settings(fields))
+        # An update leaves a paused job paused.
+        self._call("resume", job_id=job_id)
 
     def remove(self, job_id: str) -> None:
         self._call("remove", job_id=job_id)

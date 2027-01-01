@@ -2,16 +2,28 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .command import CommandError, guidance, refinery, run_program
 from .digest_job import Score, missing_summary
-from .evidence import NOT_WRITTEN, Evidence, Row, cite, plain, quoted, read_points, settle
+from .evidence import (
+    NOT_WRITTEN,
+    Evidence,
+    Row,
+    cite,
+    confine,
+    handles_in,
+    plain,
+    quoted,
+    read_points,
+    settle,
+)
 
 USAGE = "Usage: /explain [project] <pr:12 or path/to/file>"
-LATER = "Symbols and runs cannot be explained yet; they come with a later version of Refinery."
+LATER = "Not available yet: symbols come with milestone M4 of Refinery, and runs with M5."
 
 _MAX_FILE_CHARS = 60_000
 _PR_RE = re.compile(r"(?:pr:|#)?([0-9]{1,9})")
@@ -34,6 +46,8 @@ def _explain(
     handles: list[str],
     evidence: Evidence,
 ) -> str:
+    source = [subject.get("content") or "", *(subject.get("summary") or {}).values()]
+    allowed = {*handles, *handles_in(subject["title"], *source)}
     brief = {**subject, "items": [{"id": key, "about": text} for key, text in aspects.items()]}
 
     def render(answer: Any) -> tuple[list[Row], list[str]]:
@@ -41,14 +55,14 @@ def _explain(
         points, problems = read_points(answer, list(aspects), {})
         routing = evidence.route(points, dict.fromkeys(aspects, handles))
         texts = {point["id"]: cite(point["text"], *handles) for point in points}
-        eli5, so_what = (plain(answer.get(key) or "") for key in ("eli5", "so_what"))
+        eli5, so_what = (plain(answer.get(key)) for key in ("eli5", "so_what"))
         problems += [
             f"The {name} is missing."
             for name, text in (("eli5", eli5), ("so_what", so_what))
             if not text
         ]
         lines = [
-            f"**{quoted(subject['title'])}**",
+            f"**{subject['kind']} {quoted(subject['title'])}**",
             "",
             cite(eli5, *handles) if eli5 else NOT_WRITTEN,
             "",
@@ -65,20 +79,29 @@ def _explain(
         if routing["dropped"]:
             reasons = [f"{aspects[key]} ({why})" for key, why in routing["reasons"].items()]
             lines += ["", f"Left out: {'; '.join(reasons)}."]
-        return [("", line) for line in lines], problems
+        rows: list[Row] = []
+        for line in lines:
+            line, wrong = confine(line, allowed)
+            rows.append(("", line))
+            problems += wrong
+        return rows, problems
 
     return "\n".join(line for _, line in settle(lambda p: score(brief, p), render, evidence))
 
 
 def find_pull(records: dict[str, Any], number: int) -> dict[str, Any] | None:
-    """Return title, summary and kind of one pull request in the records."""
-    for section in ("tasks", "decisions"):
+    """Return title, summary and kind of one pull request in the records.
+
+    The title of a task or decision is that of its issue, so ``kind`` says what it names.
+    """
+    for section, kind in (("tasks", "Task"), ("decisions", "Decision")):
         for item in records[section]:
             if item["pr"] and item["pr"]["number"] == number:
-                return {**item["pr"], "title": item["title"], "adr": section == "decisions"}
+                adr = section == "decisions"
+                return {**item["pr"], "title": item["title"], "adr": adr, "kind": kind}
     for pull in records["pulls"]:
         if pull["number"] == number:
-            return {**pull, "adr": False}
+            return {**pull, "adr": False, "kind": "Pull request"}
     return None
 
 
@@ -90,9 +113,10 @@ def explain_pull(score: Score, project: str, number: int) -> str:
         raise CommandError(f"project {project!r} has no pull request {number} in its records")
     handle = f"pr:{number}"
     if missing := missing_summary(pull):
-        return f"{quoted(pull['title'])} ({handle}): {missing}"
+        return f"{pull['kind']} {quoted(pull['title'])} ({handle}): {missing}"
     subject = {
         **guidance(project),
+        "kind": pull["kind"],
         "title": pull["title"],
         "state": pull["state"],
         "summary": pull["summary"]["sections"],
@@ -108,6 +132,8 @@ def explain_file(score: Score, project: dict[str, Any], path: str) -> str:
     if relative.is_absolute() or ".." in relative.parts:
         raise CommandError("give the file's path inside the project")
     root = run_program(["git", "-C", project["path"], "rev-parse", "--show-toplevel"]).strip()
+    if not os.path.samefile(root, project["path"]):
+        raise CommandError(f"the path of project {project['name']!r} is not a repository's root")
     git = ["git", "-C", root]
     commit = run_program([*git, "rev-parse", "--short=12", "HEAD"]).strip()
     name = relative.as_posix()
@@ -117,6 +143,7 @@ def explain_file(score: Score, project: dict[str, Any], path: str) -> str:
         raise CommandError(f"{name!r} is not a file at commit {commit}") from exc
     subject = {
         **guidance(project["name"]),
+        "kind": "File",
         "title": name,
         "content": text[:_MAX_FILE_CHARS],
         "content_is_cut": len(text) > _MAX_FILE_CHARS,
@@ -134,7 +161,9 @@ def explain(score: Score, raw_args: str) -> str:
     target = words[-1]
     number = _PR_RE.fullmatch(target)
     path = target.removeprefix("file:")
-    if number is None and ("/" not in path and "." not in path or target.startswith("run:")):
+    if target.startswith("run:") or (
+        number is None and path == target and "/" not in path and "." not in path
+    ):
         return LATER
     projects = {item["name"]: item for item in refinery("projects")["projects"]}
     if len(words) == 1 and len(projects) != 1:

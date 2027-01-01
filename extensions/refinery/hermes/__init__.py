@@ -16,7 +16,7 @@ from .refine import refine
 from .schedule import TOOLSET, HermesScheduler, sync_jobs
 from .tools import DIGEST_TOOL, READ_TOOLS, as_json, schema
 
-_LATER = "This comes with a later version of Refinery. Nothing was stored or changed."
+_LATER = "This comes with milestone M6 of Refinery. Nothing was stored or changed."
 # Jobs that can be scheduled already, but whose skill or command does not exist yet.
 _NOT_YET = frozenset({"ingest", "atlas", "mine"})
 
@@ -40,10 +40,9 @@ def _answer(function: Callable[[str], str]) -> Callable[[str], str]:
 def _schedule(ctx: Any, raw_args: str) -> str:
     from hermes_constants import get_hermes_home
 
-    machine = raw_args.split()
-    if len(machine) > 1:
-        return "Usage: /refinery-schedule [machine name]"
-    wanted = refinery("jobs", *(["--machine", machine[0]] if machine else []))
+    if raw_args.strip():  # the jobs of another machine must not run here
+        return "Usage: /refinery-schedule\nIt sets the jobs of the machine in REFINERY_MACHINE."
+    wanted = refinery("jobs")
     done = sync_jobs(wanted, HermesScheduler(ctx.dispatch_tool, get_hermes_home() / "scripts"))
     lines = [f"Jobs for {wanted['machine']}: {', '.join(done) or 'nothing to change'}."]
     early = [job["job"] for job in wanted["jobs"] if job["job"] in _NOT_YET]
@@ -89,7 +88,7 @@ def register(ctx: Any) -> None:
             "refine",
             lambda raw: refine(_scorer(HostModel(ctx.llm), "refine"), raw),
             "Rewrite the texts of a digest note",
-            "<date or latest> <what to change>",
+            "<date or latest> [what to change]",
         ),
         ("feedback", lambda raw: _LATER, "Give feedback on a note (not available yet)", "<text>"),
         ("apply-proposals", lambda raw: _LATER, "Apply ticked proposals (not available yet)", ""),
@@ -97,7 +96,7 @@ def register(ctx: Any) -> None:
             "refinery-schedule",
             lambda raw: _schedule(ctx, raw),
             "Make the scheduled jobs of this machine match the deployment note",
-            "[machine name]",
+            "",
         ),
     )
     for name, function, description, hint in commands:
