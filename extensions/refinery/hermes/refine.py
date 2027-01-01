@@ -38,13 +38,25 @@ def _editable(lines: list[str]) -> dict[str, dict[int, str]]:
         if line.startswith("## "):
             section, project = line[3:].strip(), None
         elif line.startswith("### "):
-            project = line[4:].strip()
+            project = line[4:].strip("` ")
         elif project is not None and (
             (section in (ATTENTION, ROUTINE) and _POINT_RE.match(line))
             or (section == ELI5 and line.strip() and not line.startswith(("Evidence: ", UNCHANGED)))
         ):
-            found.setdefault(project, {})[number] = line.replace(UNVERIFIED, "").rstrip()
+            found.setdefault(project, {})[number] = line
     return found
+
+
+def _sources(line: str) -> set[str]:
+    """Return what a new text for a line may cite.
+
+    A marked line may cite a wrong source, so only its own one counts: code puts that last.
+    """
+    handles = handles_in(line)
+    if UNVERIFIED not in line:
+        return handles
+    last = [h for h in handles if line.replace(UNVERIFIED, "").rstrip(" .)").endswith(h)]
+    return set(last) if _POINT_RE.match(line) else set()
 
 
 def _rewrite(score: Score, project: str, old: dict[int, str], wish: str) -> dict[int, str]:
@@ -53,7 +65,10 @@ def _rewrite(score: Score, project: str, old: dict[int, str], wish: str) -> dict
         "name": project,
         **guidance(project),
         "wish": wish,
-        "lines": [{"n": n, "text": line[len(prefixes[n]) :]} for n, line in old.items()],
+        "lines": [
+            {"n": n, "text": line[len(prefixes[n]) :].replace(UNVERIFIED, "").strip()}
+            for n, line in old.items()
+        ],
     }
 
     def render(answer: Any) -> tuple[list[Row], list[str]]:
@@ -64,7 +79,7 @@ def _rewrite(score: Score, project: str, old: dict[int, str], wish: str) -> dict
             number = item.get("n") if isinstance(item, dict) else None
             text = plain(item.get("text")) if isinstance(number, int) and number in old else ""
             if text:
-                handles = handles_in(old[number])
+                handles = _sources(old[number])
                 line = prefixes[number] + cite(text, *sorted(handles))
                 new[number], wrong = confine(line, handles)
                 problems += wrong

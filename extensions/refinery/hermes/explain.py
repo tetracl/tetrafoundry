@@ -47,7 +47,7 @@ def _explain(
     evidence: Evidence,
 ) -> str:
     source = [subject.get("content") or "", *(subject.get("summary") or {}).values()]
-    allowed = {*handles, *handles_in(subject["title"], *source)}
+    allowed = {*handles, *handles_in(*handles, subject["title"], *source)}
     brief = {**subject, "items": [{"id": key, "about": text} for key, text in aspects.items()]}
 
     def render(answer: Any) -> tuple[list[Row], list[str]]:

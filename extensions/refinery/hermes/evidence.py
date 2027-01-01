@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import platform
 import re
 import tempfile
 from collections.abc import Callable
@@ -19,17 +20,17 @@ Row = tuple[str, str]  # where a line belongs, and the line
 Ask = Callable[[list[str]], Any]
 Draft = TypeVar("Draft")
 
-_HANDLE_END = r"(?![A-Za-z0-9])"
+_URL_RE = re.compile(r"https?://\S+")
 _HANDLE_RE = re.compile(
     r"(?<![A-Za-z0-9:/.-])(?:(?:pr|issue|adr):\d+|(?:commit|file|run|fact|fig):[^\s()\[\]{}<>\"'`|,;]+)"
 )
-# Design section 3.8: what must not reach a note. Host names cannot be told from other words.
+# What must not reach a note (design section 3.8). Names of other hosts cannot be recognised.
 _PRIVATE_RE = re.compile(
-    r"-----BEGIN[^-]*-----\S*"
+    r"-----BEGIN.*?(?:-----END[^-]*-----|$)"
     r"|\b(?:gh[oprsu]|github_pat)_\w{10,}|(?<![A-Za-z0-9])sk-[\w-]{17,}|AKIA[0-9A-Z]{16}"
     r"|(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]+"
-    r"|\b(?:password|secret|token|api_key)\s*=\s*\S{8,}"
-    r"|(?<![\w.])/(?:Users|home|root|private|tmp|var)/\S*|\b[A-Za-z]:\\\S*",
+    r"|\b(?:password|secret|token|api_key)\s*=\s*\S+"
+    r"|(?<![\w./~-])/(?:[\w.@+-]+/)+[\w.@+-]*|(?<!\w)~/\S+|\b[A-Za-z]:\\\S*",
     re.IGNORECASE,
 )
 _REMOVED = "(removed)"
@@ -37,7 +38,13 @@ _REMOVED = "(removed)"
 
 def _one_line(text: Any) -> str:
     """Return a string as one line without private data; anything else is no text."""
-    return _PRIVATE_RE.sub(_REMOVED, " ".join(text.split())) if isinstance(text, str) else ""
+    if not isinstance(text, str):
+        return ""
+    line = _PRIVATE_RE.sub(_REMOVED, " ".join(text.split()))
+    host = platform.node()
+    for name in filter(None, (host, host.partition(".")[0])):  # the longer one first
+        line = re.sub(rf"(?<![\w-]){re.escape(name)}(?![\w-])", _REMOVED, line, flags=re.IGNORECASE)
+    return line
 
 
 def plain(text: Any) -> str:
@@ -46,8 +53,9 @@ def plain(text: Any) -> str:
     Code spans, fences, comments and links are not checked as prose, so their marks are removed.
     """
     line = re.sub("~{2,}", "~", _one_line(text).replace("`", "")).replace("%%", "%")
-    line = line.replace("<", "&lt;").replace("[", "(").replace("]", ")")
-    return line.replace(UNVERIFIED, "").lstrip("#>-*+=|~ ").strip()
+    line = line.replace("<", "&lt;").replace(">", "&gt;").replace("[", "(").replace("]", ")")
+    # Marks of headings and lists go; a sign in front of a number stays.
+    return re.sub(r"^(?:[#*|\s]|[-+](?=[-+\s]|$))+", "", line.replace(UNVERIFIED, "")).strip()
 
 
 def quoted(text: Any) -> str:
@@ -59,15 +67,17 @@ def quoted(text: Any) -> str:
 
 def cite(text: str, *handles: str) -> str:
     """Add the evidence handles that a text does not name yet."""
-    missing = [h for h in handles if not re.search(re.escape(h) + _HANDLE_END, text)]
+    named = handles_in(text)
+    missing = [h for h in handles if h not in named]
     if not missing:
         return text
     return f"{text.rstrip().rstrip('.')} ({', '.join(missing)})."
 
 
 def handles_in(*texts: str) -> set[str]:
-    """Return the evidence handles that texts name."""
-    return {m.group().rstrip(".:!?") for text in texts for m in _HANDLE_RE.finditer(text)}
+    """Return the evidence handles that texts name; the checker does not look inside URLs."""
+    found = (m for text in texts for m in _HANDLE_RE.finditer(_URL_RE.sub(" ", text)))
+    return {m.group().rstrip(".:!?") for m in found}
 
 
 def confine(line: str, allowed: set[str]) -> tuple[str, list[str]]:
@@ -125,7 +135,10 @@ class Evidence:
         return self._run("distill", "candidates.json", json.dumps(candidates))
 
     def route(self, points: list[dict[str, Any]], evidence: dict[str, list[str]]) -> dict[str, Any]:
-        """Return ``refinery.routing/1`` for scored points; ``evidence`` is set by code."""
+        """Return ``refinery.routing/1`` for scored points.
+
+        ``evidence`` is set by code; whatever else a text cites has to resolve too.
+        """
         candidates = [
             {
                 "id": point["id"],
@@ -133,7 +146,9 @@ class Evidence:
                 "affects": point["affects"],
                 "changes_decision": point["changes_decision"],
                 "effect_key": None,
-                "evidence": evidence[point["id"]],
+                "evidence": list(
+                    dict.fromkeys([*evidence[point["id"]], *sorted(handles_in(point["text"]))])
+                ),
             }
             for point in points
         ]

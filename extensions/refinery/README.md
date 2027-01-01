@@ -58,7 +58,8 @@ you have chosen in Hermes for short texts and scores.
    ```
 
 6. Restart Hermes. To create the scheduled jobs of this machine, type
-   `/refinery-schedule`.
+   `/refinery-schedule`. Jobs run only while the Hermes gateway runs
+   (`hermes gateway install`, then `hermes gateway start`).
 
 ## Use
 

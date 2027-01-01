@@ -43,11 +43,14 @@ def _schedule(ctx: Any, raw_args: str) -> str:
     if raw_args.strip():  # the jobs of another machine must not run here
         return "Usage: /refinery-schedule\nIt sets the jobs of the machine in REFINERY_MACHINE."
     wanted = refinery("jobs")
-    done = sync_jobs(wanted, HermesScheduler(ctx.dispatch_tool, get_hermes_home() / "scripts"))
+    scheduler = HermesScheduler(ctx.dispatch_tool, get_hermes_home() / "scripts")
+    done = sync_jobs(wanted, scheduler)
     lines = [f"Jobs for {wanted['machine']}: {', '.join(done) or 'nothing to change'}."]
     early = [job["job"] for job in wanted["jobs"] if job["job"] in _NOT_YET]
     if early:
         lines.append(f"Scheduled, but not part of this version yet: {', '.join(early)}.")
+    if not scheduler.running:
+        lines.append("No job runs until the Hermes gateway runs: hermes gateway start")
     return "\n".join(lines)
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import shutil
 import sys
 from pathlib import Path
@@ -50,6 +51,16 @@ class World:
     def digest(self, since: str | None = SINCE) -> str | None:
         written = load_hermes_module("digest_job").run_digest(self.score, since=since)
         return None if written is None else (self.vault / written).read_text("utf-8")
+
+    def set_projects(self, *names: str) -> None:
+        """Keep only these projects in the digest."""
+        registry = self.vault / "Refinery" / "Projects.md"
+        entries = registry.read_text("utf-8").split("- name: ")
+        kept = [
+            e if e.split("\n")[0] in names else e.replace("digest: true", "digest: false")
+            for e in entries
+        ]
+        registry.write_text("- name: ".join(kept), "utf-8")
 
     def note(self) -> Path:
         return next((self.vault / "Refinery" / "Digests").glob("* Digest.md"))
@@ -208,13 +219,58 @@ def test_an_incomplete_summary_is_no_summary(world: World, missing: int) -> None
 
 def test_private_data_stays_out(world: World) -> None:
     secrets = ["/home/someone/private/x", "/Users/someone", "ghp_" + "a1B2" * 9, "sk-" + "x9" * 12]
+    host = platform.node()
     world.add_pull(30, f"Use {' and '.join(secrets)} now", body="")
     world.point("pr:20")["text"] = f"It reads {secrets[0]} with token={secrets[2]} (pr:20)."
     note = world.digest()
     assert note is not None and "`Use (removed) and (removed) and (removed) and" in note
     assert not any(secret in note for secret in secrets)
     plain = load_hermes_module("evidence").plain
-    assert plain("See src/home/a.py and tmp/b.") == "See src/home/a.py and tmp/b."
+    for text in ("src/home/a.py and tmp/b", "/explain and and/or", "a/b", "1/2"):
+        assert plain(f"See {text}.") == f"See {text}."
+    key = "-----BEGIN RSA PRIVATE KEY----- abc def -----END RSA PRIVATE KEY-----"
+    for text in ("/opt/project/config", "password=short", "~/notes/x", key, host):
+        assert plain(f"See {text} now") == "See (removed) now"
+
+
+def test_a_sign_keeps_its_meaning() -> None:
+    plain = load_hermes_module("evidence").plain
+    assert plain("-2 ms per call.") == "-2 ms per call." and plain("- -2 ms") == "-2 ms"
+    assert plain("> 5 ms") == "&gt; 5 ms" and plain("## - **Bold**") == "Bold**"
+
+
+def test_a_handle_in_a_url_is_no_evidence(world: World) -> None:
+    world.point("pr:20")["text"] = "See https://example.org/pr:20"
+    note = world.digest()
+    assert note is not None and "- Merged: See https://example.org/pr:20 (pr:20)." in note
+
+
+def test_a_point_with_unknown_evidence_is_dropped(world: World) -> None:
+    """Section 12: every handle has to resolve, also one that the summary names."""
+    body = "".join(f"## {title}\nSee issue:999.\n" for title in K1_TITLES)
+    world.add_pull(30, "A change", body=body)
+    world.point("pr:30")["text"] = "It closes issue:999."
+    note = world.digest()
+    assert note is not None and "issue:999" not in _section(note, "Worth your attention")
+    dropped = [line for line in note.splitlines() if "issue:999" in line]
+    assert dropped == [
+        f"- Dropped: `A change` (pr:30): unresolved evidence: issue:999. {UNVERIFIED}"
+    ]
+
+
+def test_only_drafts_changed(world: World) -> None:
+    """The model is not asked about a change that it is not told about."""
+    world.set_projects("upstream")
+    path = world.gh / "owner__upstream" / "pulls.json"
+    rows = json.loads(path.read_text("utf-8"))
+    for row in rows:
+        row["isDraft"] = True
+    path.write_text(json.dumps(rows), "utf-8")
+    note = world.digest()
+    assert note is not None and world.calls == []
+    eli5 = _section(note, "ELI5")
+    assert "No pull request was merged or became ready in this period." in eli5
+    assert "Evidence: pr:22" in eli5
 
 
 def test_hostile_text_stays_text(world: World) -> None:
@@ -246,6 +302,10 @@ def test_second_run_on_a_day_covers_the_first_one(world: World) -> None:
     )
     third = world.digest(since=None)
     assert third is not None and third.count(f"- Changes since: {SINCE}") == 1
+    # A time with a fraction is valid, and counts as well.
+    exact = "2026-12-08T00:00:00.500000Z"
+    assert f"- Changes since: {exact}" in (world.digest(since=exact) or "")
+    assert f"- Changes since: {exact}" in (world.digest(since=None) or "")
     assert "The baseline solver is in place (pr:10)." in second
 
 
@@ -262,6 +322,8 @@ def test_brief_names_the_audience_and_the_users_notes(world: World) -> None:
     for written, expected in {
         '"PhD students: all # of them"   # readers': "PhD students: all # of them",
         "my group  # readers": "my group",
+        "'the group''s \"new\" members'": 'the group\'s "new" members',
+        '"say \\"hi\\""': 'say "hi"',
         ">-\n  my whole\n  group\ntimezone: UTC": "my whole group",
     }.items():
         block = f"```yaml\naudience: {written}\n```\n"
@@ -269,6 +331,14 @@ def test_brief_names_the_audience_and_the_users_notes(world: World) -> None:
         text = f"audience: not this one\n\n{indented}"
         (folder / "Deployment.md").write_text(text, "utf-8")
         assert guidance("example")["audience"] == expected
+        other = text.replace("```", "~~~").replace("  audience", "  'audience' ")
+        (folder / "Deployment.md").write_text(other, "utf-8")
+        assert guidance("example")["audience"] == expected
+    valid = (folder / "Deployment.md").read_text("utf-8")
+    (folder / "Deployment.md").write_text("```yaml\n{audience: x}\n```\n", "utf-8")
+    with pytest.raises(load_hermes_module("command").CommandError, match="audience"):
+        guidance("example")  # never lost silently
+    (folder / "Deployment.md").write_text(valid, "utf-8")
     (folder / "Explain Style.md").write_text("Be brief.\n", "utf-8")
     (folder / "example").mkdir()
     (folder / "example" / "Profile.md").write_text("Audience: engineers\n", "utf-8")
@@ -341,9 +411,10 @@ def test_explain_file_reads_the_commit(
     (repo / "src" / "a.py").write_text("committed = True\n", "utf-8")
     (repo / "LICENSE").write_text("Free.\n", "utf-8")
     who = ("-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false")
+    who += ("-c", "core.hooksPath=/dev/null")
     run_git(repo, "init", "-q")
     run_git(repo, "add", ".")
-    run_git(repo, *who, "commit", "-q", "--no-verify", "-m", "one")
+    run_git(repo, *who, "commit", "-q", "-m", "one")
     (repo / "src" / "a.py").write_text("changed = True\n", "utf-8")
     (repo / "new.py").write_text("x = 1\n", "utf-8")
     _deployment(world, example=str(repo))
@@ -419,6 +490,29 @@ def test_refine_rewrites_only_the_models_lines(world: World) -> None:
     assert path.read_text("utf-8") == text
 
 
+def test_refine_keeps_the_warnings(world: World) -> None:
+    """A mark goes only when a new text cites nothing but the line's own source."""
+    world.point("pr:20")["text"] = "The tolerance is corrected (pr:10)."
+    world.digest()
+    marked = f"- Merged: The tolerance is corrected (pr:10) (pr:20). {UNVERIFIED}"
+    assert marked in world.note().read_text("utf-8").splitlines()
+    refine = load_hermes_module("refine").refine
+    before = world.note().read_text("utf-8")
+    assert refine(lambda brief, problems: {}, "latest") == "Nothing was changed."
+    assert world.note().read_text("utf-8") == before
+
+    def score(text: str) -> Any:
+        return lambda brief, problems: {
+            "lines": [{"n": x["n"], "text": text} for x in brief["lines"] if "pr:20" in x["text"]]
+        }
+
+    refine(score("Corrected (pr:10)."), "latest shorter")
+    lines = world.note().read_text("utf-8").splitlines()
+    assert f"- Merged: Corrected (pr:10) (pr:20). {UNVERIFIED}" in lines
+    refine(score("It is corrected."), "latest shorter")
+    assert "- Merged: It is corrected (pr:20)." in world.note().read_text("utf-8").splitlines()
+
+
 def test_refine_arguments(world: World) -> None:
     module = load_hermes_module("refine")
     error = load_hermes_module("command").CommandError
@@ -471,6 +565,7 @@ def test_scheduler_repairs_changed_jobs(tmp_path: Path) -> None:
                 job["enabled"] = True
             else:
                 job.update(args, prompt_preview=args["prompt"])
+            job["monitor_script"] = job.get("monitor")
         return json.dumps({"success": True})
 
     wanted = {
@@ -493,8 +588,15 @@ def test_scheduler_repairs_changed_jobs(tmp_path: Path) -> None:
     assert module.sync_jobs(wanted, scheduler) == []
     assert "exec tf-refinery x" in script.read_text("utf-8")
 
-    for changed in ({"enabled": False}, {"deliver": "telegram"}, {"repeat": "1/3"}):
+    for changed in (
+        {"enabled": False},
+        {"deliver": "telegram"},
+        {"repeat": "1/3"},
+        {"monitor": "x.sh"},
+    ):
         jobs["refinery-digest"].update(changed)
+        if "monitor" in changed:
+            jobs["refinery-digest"]["monitor_script"] = changed["monitor"]
         assert module.sync_jobs(wanted, scheduler) == ["updated refinery-digest"]
         assert module.sync_jobs(wanted, scheduler) == []
 

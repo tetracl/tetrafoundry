@@ -46,6 +46,7 @@ for _ in range(2):
     runs.append({"answer": answer, "jobs": jobs})
 skills = ("refinery", "refinery-digest", "refinery-distill")
 runs.append({name: json.loads(skill_view(name))["success"] for name in skills})
+runs.append([p["tools"] for p in manager.list_plugins() if p["source"] == "user"])
 print("PROBE " + json.dumps(runs))
 """
 
@@ -96,7 +97,7 @@ def test_schedule_command_in_hermes(tmp_path: Path) -> None:
     """/refinery-schedule works on Hermes's own scheduler, and a second run changes nothing."""
     valid = Path(__file__).resolve().parent / "fixtures" / "jobs" / "valid"
     path = os.pathsep.join([str(Path(tf_refinery_bin()).parent), os.environ.get("PATH", "")])
-    first, second, skills = _probe(
+    first, second, skills, tools = _probe(
         HERMES_DIR,
         "refinery",
         tmp_path,
@@ -109,7 +110,8 @@ def test_schedule_command_in_hermes(tmp_path: Path) -> None:
     assert "refinery-old" not in jobs and jobs["backup"]["prompt"] == "as before"
     assert jobs["refinery-digest"]["skills"] == ["refinery-digest"]
     assert jobs["refinery-digest"]["deliver"] == "local" and jobs["refinery-digest"]["enabled"]
-    assert list(skills.values()) == [True] * 3
+    assert list(skills.values()) == [True] * 3 and tools == [7]
+    assert "gateway" in first["answer"]  # it does not run in a test
     wanted = json.loads((valid.parent / "valid.server.expected.json").read_text("utf-8"))
     assert {
         f"refinery-{job['job']}": (job["cron"], wanted["timezone"]) for job in wanted["jobs"]

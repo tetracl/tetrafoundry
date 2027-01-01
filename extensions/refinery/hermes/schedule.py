@@ -66,6 +66,7 @@ class HermesScheduler:
     def __init__(self, dispatch: Callable[[str, dict[str, Any]], Any], scripts: Path) -> None:
         self._dispatch = dispatch
         self._scripts = scripts
+        self.running = True
 
     def _call(self, action: str, **args: Any) -> dict[str, Any]:
         raw = self._dispatch("cronjob_manage", {"action": action, **args})
@@ -75,6 +76,8 @@ class HermesScheduler:
             raise CommandError("the Hermes scheduler gave no readable answer") from exc
         if not result.get("success"):
             raise CommandError(f"the Hermes scheduler refused: {result.get('error')}")
+        if result.get("gateway_running") is False:
+            self.running = False
         return result
 
     @staticmethod
@@ -116,6 +119,9 @@ class HermesScheduler:
             not job.get("enabled", True)
             or job.get("deliver") != "local"
             or job.get("repeat") != "forever"
+            # A monitor skips runs when its output is the same as before.
+            or job.get("monitor_script")
+            or job.get("monitor_url")
         ):
             return None, None
         if job.get("no_agent"):
@@ -161,6 +167,7 @@ class HermesScheduler:
             "deliver": "local",
             "failure_deliver": "",
             "repeat": "forever",
+            "monitor": "",
             **self._payload(fields),
         }
 

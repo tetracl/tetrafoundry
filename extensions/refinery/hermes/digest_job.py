@@ -9,6 +9,7 @@ import logging
 import re
 import tempfile
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,7 @@ MAX_MAIN, MAX_APPENDIX = 5, 3  # design section 12
 NEEDS_YOU = "Needs you"
 ELI5 = "ELI5"
 UNCHANGED = "Nothing changed in this period."
+NOT_READY = "No pull request was merged or became ready in this period."
 ATTENTION = "Worth your attention"
 MILESTONES = "Milestone progress"
 ROUTINE = "Routine"
@@ -53,7 +55,7 @@ REGION_RE = re.compile(
     re.DOTALL | re.MULTILINE,
 )
 _SINCE_RE = re.compile(
-    rf"^- {re.escape(SINCE_LABEL)} (\d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\dZ)$", re.MULTILINE
+    rf"^- {re.escape(SINCE_LABEL)} (\d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z)$", re.MULTILINE
 )
 
 
@@ -144,8 +146,8 @@ def _draft(project: dict[str, Any], score: Score, evidence: Evidence) -> dict[st
         draft = {"eli5": eli5, "sources": sources, "points": points, "texts": texts, "fixed": fixed}
         return draft, [eli5, "", *texts.values()], problems
 
-    # Without a change there is nothing to explain.
-    if not any(project["changed"].values()):
+    # Without a change that the model is told about there is nothing to explain.
+    if not pulls and not brief["changed_issues"]:
         return read({})[0]
     return redraft(lambda problems: score(brief, problems), read, evidence)
 
@@ -188,9 +190,9 @@ def _render(project: dict[str, Any], draft: dict[str, Any], routing: dict[str, A
 
     eli5: list[str] = []
     if changed:
-        eli5 = [draft["eli5"]]
-        if draft["sources"]:
-            eli5 += ["", f"Evidence: {', '.join(draft['sources'])}"]
+        described = pulls or any(handle.startswith("issue:") for handle in changed)
+        eli5 = [draft["eli5"] if described else NOT_READY]
+        eli5 += ["", f"Evidence: {', '.join(draft['sources'] if described else changed)}"]
     elif project["needs_you"] or project["waiting_for_maintainer"]:
         eli5 = [UNCHANGED]
 
@@ -259,7 +261,7 @@ def _compose(rows: dict[str, list[Row]], provenance: list[str]) -> str:
             if (part := [line for place, line in all_rows if place == section])
         }
         for name, part in filled.items():
-            lines += [f"### {name}", "", *part]
+            lines += [f"### {quoted(name)}", "", *part]  # a name may hold digits
         if not filled and section != PROVENANCE:
             lines += ["Nothing.", ""]
     return "\n".join(lines).rstrip() + "\n"
@@ -271,7 +273,7 @@ def project_parts(note: str) -> dict[str, str]:
     current: list[str] | None = None
     for line in note.splitlines():
         if line.startswith("### "):
-            current = parts.setdefault(line[4:].strip(), [])
+            current = parts.setdefault(line[4:].strip("` "), [])
         elif line.startswith(("## ", "<!-- refinery:")):
             current = None
         elif current is not None:
@@ -294,6 +296,13 @@ def write_region(path: str, text: str) -> dict[str, Any]:
 
 def _collect(since: str | None) -> dict[str, Any]:
     return refinery("digest", "data", *(["--since", since] if since else []))
+
+
+def _time(text: str) -> datetime:
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise CommandError(f"the digest note of this day names no valid time: {text}") from exc
 
 
 def _written_since(date: str) -> str | None:
@@ -324,7 +333,7 @@ def run_digest(
     date = data["collected"][:10]
     earlier = _written_since(date)
     # A second run on one day replaces the note, so it also covers the first run's period.
-    if earlier is not None and earlier < data["since"]:
+    if earlier is not None and _time(earlier) < _time(data["since"]):
         data = _collect(earlier)
     rows = _rows(data["projects"], score)
     model = model_name()

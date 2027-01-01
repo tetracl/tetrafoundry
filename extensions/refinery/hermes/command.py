@@ -27,8 +27,12 @@ _GIT_VARS = frozenset(
         "PREFIX",
     )
 )
-_YAML_RE = re.compile(r"^[ \t]*```+[ \t]*yaml[ \t]*\n(.*?)^[ \t]*```", re.DOTALL | re.MULTILINE)
-_AUDIENCE_RE = re.compile(r"^audience:[ \t]*(?P<value>.*(?:\n[ \t]+\S.*)*)", re.MULTILINE)
+_YAML_RE = re.compile(
+    r"^ {0,3}(`{3,}|~{3,})[ \t]*yaml\b[^\n]*\n(?P<body>.*?)^ {0,3}\1", re.DOTALL | re.MULTILINE
+)
+_AUDIENCE_RE = re.compile(
+    r"^[\"']?audience[\"']?[ \t]*:[ \t]*(?P<value>.*(?:\n[ \t]+\S.*)*)", re.MULTILINE
+)
 
 
 class CommandError(RuntimeError):
@@ -94,21 +98,36 @@ def _read(path: Path) -> str | None:
         return None
 
 
+def _audience(deployment: str | None) -> str | None:
+    """Return the audience from ``Deployment.md``, which ``tf-refinery`` does not print."""
+    if deployment is None:
+        return None
+    block = _YAML_RE.search(deployment.replace("\r\n", "\n"))
+    found = _AUDIENCE_RE.search(textwrap.dedent(block.group("body"))) if block else None
+    value = " ".join(found.group("value").split()) if found else ""
+    if value.startswith('"'):
+        try:
+            value = json.JSONDecoder().raw_decode(value)[0]
+        except ValueError:
+            value = ""
+    elif value.startswith("'"):
+        quoted = re.match(r"'((?:[^']|'')*)'", value)
+        value = quoted.group(1).replace("''", "'") if quoted else ""
+    else:
+        value = re.sub(r"^[>|][-+]? ", "", value).partition(" #")[0].strip()
+    if not value:
+        raise CommandError('write the audience in Deployment.md on one line: audience: "..."')
+    return value
+
+
 def guidance(project: str) -> dict[str, str | None]:
     """Return who the texts are for and how to write them, from the user's own notes.
 
     ``profile`` may name another audience for this project; it then counts (section 8).
     """
     folder = vault_dir()
-    block = _YAML_RE.search((_read(folder / "Deployment.md") or "").replace("\r\n", "\n"))
-    found = _AUDIENCE_RE.search(textwrap.dedent(block.group(1))) if block else None
-    audience = " ".join(found.group("value").split()).lstrip(">|- ") if found else ""
-    if audience[:1] in {'"', "'"}:
-        audience = audience[1:].partition(audience[0])[0]
-    else:
-        audience = audience.partition(" #")[0].strip()
     return {
-        "audience": audience or None,
+        "audience": _audience(_read(folder / "Deployment.md")),
         "style": _read(folder / "Explain Style.md"),
         "profile": _read(folder / project / "Profile.md"),
     }
